@@ -117,7 +117,7 @@ Organized following the [Diátaxis](https://diataxis.fr/) framework:
 - [ADR 0001: Rainforest Core Engine & State Store](docs/adr/0001-rainforest-architecture.md)
 - [ADR 0002: MyGo Desktop Shell](docs/adr/0002-mygo-desktop-shell.md)
 - [ADR 0005: Native MyGo UI](docs/adr/0005-native-ui.md)
-- [Domain Context](CONTEXT.md) & [Glossary](GLOSSARY.md)
+- [Glossary](GLOSSARY.md) & [ADRs](docs/adr/0001-rainforest-architecture.md)
 - [Contributing](CONTRIBUTING.md) & [Security Policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 
