@@ -13,10 +13,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 appdir="$work/AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/lib/x86_64-linux-gnu" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
-# MyGo puts application resources next to its executable; exclude only release containers/metadata.
+# MyGo puts application resources next to its executable.
 for source in "$bundle"/*; do
   case "${source##*/}" in
-    *.deb|*.tar.gz|*.AppImage|*.zsync|update-*.json|install.sh|rainforest.desktop|rainforest.png) continue ;;
+    rainforest|*.deb|*.tar.gz|*.AppImage|*.zsync|update-*.json|install.sh|rainforest.desktop|rainforest.png) continue ;;
   esac
   cp -a "$source" "$appdir/usr/bin/"
 done
@@ -50,6 +50,8 @@ export LDAI_OUTPUT="$output_dir/rainforest-${version}-x86_64.AppImage"
 # Keep appimagetool's relative .zsync output out of the repository.
 cd "$work"
 linuxdeploy --appdir "$appdir" --plugin gtk "${args[@]}"
+# Keep linuxdeploy from patching the MyGo executable. AppRun sets its library path.
+cp -a "$bundle/rainforest" "$appdir/usr/bin/"
 desktop-file-validate "$appdir/rainforest.desktop"
 # Normalize last: a second deploy pass re-creates entries with restrictive modes.
 chmod -R a+rX "$appdir"

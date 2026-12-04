@@ -1,20 +1,11 @@
 # AGENTS.md
 
-Instructions for every coding agent working in this repo. This is the only agent-instruction file — never create CLAUDE.md, .cursorrules, .windsurfrules, .clinerules, GEMINI.md, or any other per-tool variant (CI fails the build if one appears).
-
-## Agent skills
-
-### Issue tracker
-
-Issues and specs live in GitHub Issues (`thedavidweng/rainforest`). See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Five canonical roles; label strings equal role names (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: root `GLOSSARY.md` / `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`.
+- Run `mise run gate` before every push (`hk.pkl` enforces this on `pre-push`).
+- Keep this single root `AGENTS.md`; never add `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, or `.clinerules` (CI fails the build if one appears).
+- Standards baseline: `thedavidweng/home` (`docs/standards.md`).
+- Local adapters: [domain](docs/agents/domain.md) · [issue tracker](docs/agents/issue-tracker.md) · [triage labels](docs/agents/triage-labels.md) (`thedavidweng/rainforest`, labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`).
+- Domain docs: root `GLOSSARY.md` + `docs/adr/` (core engine/SQLite/one-way backup: `0001`, MyGo shell: `0002`, web sign-in/i18n: `0004`, native MyGo UI: `0005`, mirrored folders: `0006`).
+- Skills (reference only; install project-level via `npx skills add <pkg> -a codex`): `mattpocock/skills` (engineering/review), `emilkowalski/skills` (design/UI/motion), `thedavidweng/skills` (maintenance).
 
 ## Code principles
 
@@ -24,4 +15,4 @@ Single-context: root `GLOSSARY.md` / `CONTEXT.md` + `docs/adr/`. See `docs/agent
 
 ## Verification
 
-`mise run check` must pass before every push. CI runs the same gates.
+`mise run gate` (and `mise run check` in CI) must pass before every push.
