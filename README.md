@@ -9,6 +9,7 @@
   <a href="https://github.com/thedavidweng/rainforest/releases"><img src="https://img.shields.io/github/v/release/thedavidweng/rainforest?style=flat-square" alt="Release"></a>
   <a href="https://github.com/thedavidweng/rainforest/blob/main/LICENSE"><img src="https://img.shields.io/github/license/thedavidweng/rainforest?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/go-%3E%3D1.27-blue?style=flat-square" alt="Go">
+  <a href="https://awesomemygo.dev/apps/rainforest"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo"></a>
 </p>
 
 > **Disclaimer**: Unofficial desktop client; Not affiliated with, endorsed by, or sponsored by Amazon.com, Inc.
