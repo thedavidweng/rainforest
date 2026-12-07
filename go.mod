@@ -9,6 +9,7 @@ require (
 	github.com/m8rge/go-scaled-jpeg v1.2.0
 	github.com/thedavidweng/amazon-photos v0.1.5
 	golang.org/x/image v0.48.0
+	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
 	modernc.org/sqlite v1.63.0
 )

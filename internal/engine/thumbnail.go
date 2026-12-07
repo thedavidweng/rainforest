@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -10,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"strconv"
 	"sync"
 
 	"github.com/evanoberholster/imagemeta"
@@ -18,6 +20,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -37,7 +40,36 @@ const (
 	maxEmbeddedCandidates   = 16
 )
 
-var errThumbnailUnavailable = errors.New("thumbnail unavailable")
+var (
+	errThumbnailUnavailable = errors.New("thumbnail unavailable")
+	embeddedScanPool        = sync.Pool{New: func() any { b := make([]byte, embeddedScanBytes); return &b }}
+	orientationProbePool    = sync.Pool{New: func() any { b := make([]byte, orientationProbeBytes); return &b }}
+	encodeBufferPool        = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+	exifHeader              = []byte("Exif\x00\x00")
+)
+
+func pooledScanBuffer() *[]byte {
+	if buf, ok := embeddedScanPool.Get().(*[]byte); ok {
+		return buf
+	}
+	buf := make([]byte, embeddedScanBytes)
+	return &buf
+}
+
+func pooledOrientationBuffer() *[]byte {
+	if buf, ok := orientationProbePool.Get().(*[]byte); ok {
+		return buf
+	}
+	buf := make([]byte, orientationProbeBytes)
+	return &buf
+}
+
+func pooledEncodeBuffer() *bytes.Buffer {
+	if buf, ok := encodeBufferPool.Get().(*bytes.Buffer); ok {
+		return buf
+	}
+	return new(bytes.Buffer)
+}
 
 type Thumbnail struct {
 	Data   []byte
@@ -51,31 +83,76 @@ type thumbnailKey struct {
 	mtime int64
 }
 
+type thumbnailCacheEntry struct {
+	key   thumbnailKey
+	thumb Thumbnail
+}
+
 type thumbnailCache struct {
-	mu      sync.Mutex
-	entries map[thumbnailKey]Thumbnail
+	mu       sync.Mutex
+	entries  map[thumbnailKey]*list.Element
+	lru      *list.List
+	inflight singleflight.Group
 }
 
 func (c *thumbnailCache) get(k thumbnailKey) (Thumbnail, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t, ok := c.entries[k]
-	return t, ok
+	el, ok := c.entries[k]
+	if !ok {
+		return Thumbnail{}, false
+	}
+	c.lru.MoveToFront(el)
+	entry, ok := el.Value.(thumbnailCacheEntry)
+	if !ok {
+		return Thumbnail{}, false
+	}
+	return entry.thumb, true
 }
 
 func (c *thumbnailCache) put(k thumbnailKey, t Thumbnail) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		c.entries = make(map[thumbnailKey]Thumbnail)
+		c.entries = make(map[thumbnailKey]*list.Element)
+		c.lru = list.New()
+	}
+	if el, ok := c.entries[k]; ok {
+		el.Value = thumbnailCacheEntry{key: k, thumb: t}
+		c.lru.MoveToFront(el)
+		return
 	}
 	if len(c.entries) >= thumbnailCacheEntries {
-		for old := range c.entries {
-			delete(c.entries, old)
-			break
+		oldest := c.lru.Back()
+		if entry, ok := oldest.Value.(thumbnailCacheEntry); ok {
+			delete(c.entries, entry.key)
 		}
+		c.lru.Remove(oldest)
 	}
-	c.entries[k] = t
+	c.entries[k] = c.lru.PushFront(thumbnailCacheEntry{key: k, thumb: t})
+}
+
+func (c *thumbnailCache) load(k thumbnailKey, render func() (Thumbnail, error)) (Thumbnail, error) {
+	flightKey := k.path + "\x00" + strconv.FormatInt(k.size, 36) + "\x00" + strconv.FormatInt(k.mtime, 36)
+	v, err, _ := c.inflight.Do(flightKey, func() (any, error) {
+		if t, ok := c.get(k); ok {
+			return t, nil
+		}
+		t, err := render()
+		if err != nil {
+			return Thumbnail{}, err
+		}
+		c.put(k, t)
+		return t, nil
+	})
+	if err != nil {
+		return Thumbnail{}, err
+	}
+	t, ok := v.(Thumbnail)
+	if !ok {
+		return Thumbnail{}, errThumbnailUnavailable
+	}
+	return t, nil
 }
 
 func (e *Engine) LocalThumbnail(localPath string) (Thumbnail, error) {
@@ -90,12 +167,9 @@ func (e *Engine) LocalThumbnail(localPath string) (Thumbnail, error) {
 	if t, ok := e.thumbs.get(key); ok {
 		return t, nil
 	}
-	t, err := renderThumbnail(localPath, thumbnailMaxDimension)
-	if err != nil {
-		return Thumbnail{}, err
-	}
-	e.thumbs.put(key, t)
-	return t, nil
+	return e.thumbs.load(key, func() (Thumbnail, error) {
+		return renderThumbnail(localPath, thumbnailMaxDimension)
+	})
 }
 
 type imageKind int
@@ -236,17 +310,23 @@ func renderEmbeddedScan(f *os.File, maxDim int) (Thumbnail, error) {
 	if info.Size() < int64(window) {
 		window = int(info.Size())
 	}
-	buf := make([]byte, window)
+	pooled := pooledScanBuffer()
+	defer embeddedScanPool.Put(pooled)
+	buf := (*pooled)[:window]
 	n, err := f.ReadAt(buf, 0)
 	if err != nil && err != io.EOF {
 		return Thumbnail{}, errThumbnailUnavailable
 	}
 	buf = buf[:n]
 	attempts := 0
-	for i := 0; i+3 < len(buf) && attempts < maxEmbeddedCandidates; i++ {
-		if buf[i] != 0xFF || buf[i+1] != 0xD8 || buf[i+2] != 0xFF {
-			continue
+	pos := 0
+	for attempts < maxEmbeddedCandidates {
+		rel := bytes.Index(buf[pos:], []byte{0xFF, 0xD8, 0xFF})
+		if rel < 0 {
+			break
 		}
+		i := pos + rel
+		pos = i + 1
 		attempts++
 		section := io.NewSectionReader(f, int64(i), maxEmbeddedPreviewBytes)
 		cfg, err := jpeg.DecodeConfig(section)
@@ -330,7 +410,9 @@ func fullPixelsOK(w, h int) bool {
 }
 
 func readJPEGOrientation(f *os.File) int {
-	buf := make([]byte, orientationProbeBytes)
+	pooled := pooledOrientationBuffer()
+	defer orientationProbePool.Put(pooled)
+	buf := *pooled
 	n, _ := f.ReadAt(buf, 0)
 	if n < 4 {
 		return 1
@@ -340,17 +422,19 @@ func readJPEGOrientation(f *os.File) int {
 
 func encodeThumb(img image.Image, srcW, srcH, orientation, maxDim int) (Thumbnail, error) {
 	scaled := orient(downscale(img, maxDim), orientation)
-	var buf bytes.Buffer
+	buf := pooledEncodeBuffer()
+	buf.Reset()
+	defer encodeBufferPool.Put(buf)
 	var err error
 	if o, ok := scaled.(interface{ Opaque() bool }); ok && !o.Opaque() {
-		err = png.Encode(&buf, scaled)
+		err = png.Encode(buf, scaled)
 	} else {
-		err = jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: jpegThumbnailQuality})
+		err = jpeg.Encode(buf, scaled, &jpeg.Options{Quality: jpegThumbnailQuality})
 	}
 	if err != nil {
 		return Thumbnail{}, err
 	}
-	return Thumbnail{Data: buf.Bytes(), Width: srcW, Height: srcH}, nil
+	return Thumbnail{Data: append([]byte(nil), buf.Bytes()...), Width: srcW, Height: srcH}, nil
 }
 
 func downscale(src image.Image, maxDim int) *image.RGBA {
@@ -379,26 +463,59 @@ func orient(src *image.RGBA, orientation int) image.Image {
 		dw, dh = h, w
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	for y := range h {
-		for x := range w {
-			var nx, ny int
-			switch orientation {
-			case 2:
-				nx, ny = w-1-x, y
-			case 3:
-				nx, ny = w-1-x, h-1-y
-			case 4:
-				nx, ny = x, h-1-y
-			case 5:
-				nx, ny = y, x
-			case 6:
-				nx, ny = h-1-y, x
-			case 7:
-				nx, ny = h-1-y, w-1-x
-			default:
-				nx, ny = y, w-1-x
+	switch orientation {
+	case 2:
+		for y := range h {
+			so, do := y*src.Stride, y*dst.Stride
+			for x := range w {
+				copy(dst.Pix[do+(w-1-x)*4:do+(w-x)*4], src.Pix[so+x*4:so+x*4+4])
 			}
-			dst.SetRGBA(nx, ny, src.RGBAAt(x, y))
+		}
+	case 3:
+		for y := range h {
+			so, do := y*src.Stride, (h-1-y)*dst.Stride
+			for x := range w {
+				copy(dst.Pix[do+(w-1-x)*4:do+(w-x)*4], src.Pix[so+x*4:so+x*4+4])
+			}
+		}
+	case 4:
+		for y := range h {
+			so, do := y*src.Stride, (h-1-y)*dst.Stride
+			for x := range w {
+				copy(dst.Pix[do+x*4:do+x*4+4], src.Pix[so+x*4:so+x*4+4])
+			}
+		}
+	case 5:
+		for y := range h {
+			so := y * src.Stride
+			for x := range w {
+				do := x*dst.Stride + y*4
+				copy(dst.Pix[do:do+4], src.Pix[so+x*4:so+x*4+4])
+			}
+		}
+	case 6:
+		for y := range h {
+			so := y * src.Stride
+			for x := range w {
+				do := x*dst.Stride + (h-1-y)*4
+				copy(dst.Pix[do:do+4], src.Pix[so+x*4:so+x*4+4])
+			}
+		}
+	case 7:
+		for y := range h {
+			so := y * src.Stride
+			for x := range w {
+				do := (w-1-x)*dst.Stride + (h-1-y)*4
+				copy(dst.Pix[do:do+4], src.Pix[so+x*4:so+x*4+4])
+			}
+		}
+	default:
+		for y := range h {
+			so := y * src.Stride
+			for x := range w {
+				do := (w-1-x)*dst.Stride + y*4
+				copy(dst.Pix[do:do+4], src.Pix[so+x*4:so+x*4+4])
+			}
 		}
 	}
 	return dst
@@ -408,24 +525,24 @@ func jpegOrientation(data []byte) int {
 	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
 		return 1
 	}
-	r := bytes.NewReader(data[2:])
-	for {
-		var marker [4]byte
-		if _, err := io.ReadFull(r, marker[:]); err != nil || marker[0] != 0xFF {
+	pos := 2
+	for pos+4 <= len(data) {
+		if data[pos] != 0xFF {
 			return 1
 		}
-		size := int(binary.BigEndian.Uint16(marker[2:])) - 2
-		if size < 0 || marker[1] == 0xDA {
+		marker := data[pos+1]
+		size := int(binary.BigEndian.Uint16(data[pos+2:pos+4])) - 2
+		pos += 4
+		if size < 0 || marker == 0xDA || pos+size > len(data) {
 			return 1
 		}
-		seg := make([]byte, size)
-		if _, err := io.ReadFull(r, seg); err != nil {
-			return 1
-		}
-		if marker[1] == 0xE1 && bytes.HasPrefix(seg, []byte("Exif\x00\x00")) {
+		seg := data[pos : pos+size]
+		if marker == 0xE1 && bytes.HasPrefix(seg, exifHeader) {
 			return tiffOrientation(seg[6:])
 		}
+		pos += size
 	}
+	return 1
 }
 
 func tiffOrientation(t []byte) int {
