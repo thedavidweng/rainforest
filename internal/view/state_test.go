@@ -29,7 +29,7 @@ func TestLoadersSettleAndEnsureRecoveryRunsOnce(t *testing.T) {
 	if st := h.app.items["missing"]; st.state != loadDone || st.err != "" {
 		t.Errorf("items = %+v", st)
 	}
-	if st := h.app.probes["missing"]; st.state != loadDone || st.err != "" || st.capab.Status != "failed" {
+	if st := h.app.probes["missing"]; st.state != loadDone || st.err != "" || st.value.Status != "failed" {
 		t.Errorf("probe = %+v", st)
 	}
 	if h.app.recoveryState != loadDone || h.app.recoveryErr != "" {
@@ -38,8 +38,10 @@ func TestLoadersSettleAndEnsureRecoveryRunsOnce(t *testing.T) {
 	if len(h.queue) != 0 {
 		t.Errorf("ensureRecovery queued again: %d", len(h.queue))
 	}
-	h.app.loadItems("missing")
-	h.app.loadProbe("missing")
+	h.app.items["missing"].state = loadIdle
+	h.app.probes["missing"].state = loadIdle
+	h.app.itemsFor("missing")
+	h.app.probeFor("missing")
 	h.app.refreshRecovery()
 	h.drain()
 }
@@ -215,5 +217,139 @@ func TestAccountChangeClearsCachedAccountLists(t *testing.T) {
 	h.app.setAuth(st)
 	if len(h.app.files)+len(h.app.items)+len(h.app.active)+len(h.app.history)+len(h.app.rules) != 0 || h.app.transfersLoaded || h.app.rulesLoaded {
 		t.Fatal("previous account data remains visible before the new account refresh completes")
+	}
+}
+
+func TestUpsertItemUsesIndex(t *testing.T) {
+	h := newHarness(t, true)
+	h.start()
+	items := make([]gui.TransferItemDTO, 200)
+	for i := range items {
+		items[i] = gui.TransferItemDTO{ID: fmt.Sprintf("i%d", i), TransferID: "t1", Name: "a.jpg"}
+	}
+	h.app.items["t1"] = &itemsState{state: loadDone, value: newItemsData(items)}
+	h.app.upsertItem(gui.TransferItemDTO{ID: "i150", TransferID: "t1", Name: "updated.jpg"})
+	if got := h.app.items["t1"].value.items[150].Name; got != "updated.jpg" {
+		t.Errorf("item 150 = %q", got)
+	}
+	h.app.upsertItem(gui.TransferItemDTO{ID: "i200", TransferID: "t1", Name: "new.jpg"})
+	st := h.app.items["t1"]
+	if len(st.value.items) != 201 || st.value.items[200].Name != "new.jpg" || st.value.index["i200"] != 200 {
+		t.Errorf("append failed: %+v", st.value.items[len(st.value.items)-1])
+	}
+	h.app.upsertItem(gui.TransferItemDTO{ID: "x", TransferID: "t1", Name: "ignored.jpg"})
+	if len(h.app.items) != 1 {
+		t.Error("upsert for missing transfer created state")
+	}
+}
+
+func TestThumbnailCacheCapsAt128(t *testing.T) {
+	h := newHarness(t, true)
+	for i := 0; i < thumbCacheCap+10; i++ {
+		h.app.thumbnail(fmt.Sprintf("k%d", i), nil)
+	}
+	if len(h.app.thumbs) > thumbCacheCap {
+		t.Fatalf("thumbs = %d, cap %d", len(h.app.thumbs), thumbCacheCap)
+	}
+}
+
+func TestSetAuthClearsThumbs(t *testing.T) {
+	h := newHarness(t, true)
+	h.start()
+	h.app.thumbs["k"] = nil
+	st := h.app.auth
+	st.OwnerID, st.RootNodeID = "new-owner", "new-root"
+	h.app.setAuth(st)
+	if len(h.app.thumbs) != 0 {
+		t.Fatal("thumbs survived account change")
+	}
+}
+
+func TestRestoreItemsAndChoicesAreCached(t *testing.T) {
+	h := newHarness(t, true)
+	h.start()
+	h.app.recovery = &gui.RecoverySourcesDTO{
+		ConfirmedItems: []gui.TransferItemDTO{
+			{ID: "i1", RemoteNodeID: "n1"},
+			{ID: "i2"},
+		},
+		Albums:  []gui.RecoveryContainerDTO{{ID: "a1", Name: "Album"}},
+		Folders: []gui.RecoveryContainerDTO{{ID: "f1", Name: "Folder"}},
+	}
+	items := h.app.restoreItems()
+	if len(items) != 1 {
+		t.Fatalf("items = %d", len(items))
+	}
+	if again := h.app.restoreItems(); &again[0] != &items[0] {
+		t.Error("restoreItems reallocates per call")
+	}
+	m := locales.In("en")
+	choices := h.app.restoreChoices(m)
+	if len(choices) != 2 {
+		t.Fatalf("choices = %d", len(choices))
+	}
+	if again := h.app.restoreChoices(m); &again[0] != &choices[0] {
+		t.Error("restoreChoices reallocates per call")
+	}
+	if other := h.app.restoreChoices(locales.In("zh-Hans")); &other[0] == &choices[0] {
+		t.Error("restoreChoices cache ignores locale")
+	}
+	h.app.recovery = &gui.RecoverySourcesDTO{}
+	if items := h.app.restoreItems(); len(items) != 0 {
+		t.Error("restoreItems cache ignores new recovery source")
+	}
+}
+
+func TestBuildFileTreeSortsCaseInsensitiveWithoutToLower(t *testing.T) {
+	tree := buildFileTree([]gui.TrackedFileDTO{
+		{RelPath: "banana.jpg"},
+		{RelPath: "Apple.jpg"},
+		{RelPath: "cherry.jpg"},
+	})
+	order := make([]string, 0, len(tree.roots))
+	for _, key := range tree.roots {
+		order = append(order, tree.nodes[key].name)
+	}
+	want := []string{"Apple.jpg", "banana.jpg", "cherry.jpg"}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("order = %v, want %v", order, want)
+		}
+	}
+	if tree.nodes["Apple.jpg"].lower != "apple.jpg" {
+		t.Errorf("lower = %q", tree.nodes["Apple.jpg"].lower)
+	}
+}
+
+func TestAsyncMapStaleResetsNonRunningEntries(t *testing.T) {
+	m := asyncMap[int]{
+		"a": {state: loadDone},
+		"b": {state: loadRunning},
+		"c": {state: loadFailed},
+	}
+	m.stale()
+	if m["a"].state != loadIdle || m["c"].state != loadIdle {
+		t.Error("settled entries not reset to idle")
+	}
+	if m["b"].state != loadRunning {
+		t.Error("running entry reset")
+	}
+}
+
+func TestMergeFileTreeKeepsOutlineAcrossReload(t *testing.T) {
+	files := []gui.TrackedFileDTO{{RelPath: "2024/a.jpg"}}
+	first := &filesState{value: filesData{files: files}}
+	mergeFileTree(first, &filesData{})
+	if !first.value.opened || !first.value.outline.Open.Has("2024") {
+		t.Fatal("first load did not auto-open root dirs")
+	}
+	first.value.outline.Open.Remove("2024")
+	reloaded := &filesState{value: filesData{files: files}}
+	mergeFileTree(reloaded, &first.value)
+	if reloaded.value.outline.Open.Has("2024") {
+		t.Error("reload re-expanded a user-collapsed dir")
+	}
+	if !reloaded.value.opened {
+		t.Error("reload reset opened flag")
 	}
 }

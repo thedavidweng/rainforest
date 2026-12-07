@@ -24,16 +24,21 @@ const (
 	loadFailed
 )
 
-type itemsState struct {
-	state loadState
+type itemsData struct {
 	items []gui.TransferItemDTO
-	err   string
+	index map[string]int
 }
 
-type probeState struct {
-	state loadState
-	capab gui.DestinationCapabilityDTO
-	err   string
+type itemsState = asyncEntry[itemsData]
+
+type probeState = asyncEntry[gui.DestinationCapabilityDTO]
+
+func newItemsData(items []gui.TransferItemDTO) itemsData {
+	d := itemsData{items: items, index: make(map[string]int, len(items))}
+	for i := range items {
+		d.index[items[i].ID] = i
+	}
+	return d
 }
 
 type App struct {
@@ -71,10 +76,10 @@ type App struct {
 	recent     []gui.RecentUploadDTO
 	lastUpload string
 
-	items   map[string]*itemsState
-	probes  map[string]*probeState
-	folders map[string]*folderState
-	files   map[string]*filesState
+	items   asyncMap[itemsData]
+	probes  asyncMap[gui.DestinationCapabilityDTO]
+	folders asyncMap[*gui.FolderListingDTO]
+	files   asyncMap[filesData]
 	thumbs  map[string]*ui.Bitmap
 	icon    *ui.Bitmap
 
@@ -112,10 +117,10 @@ func NewWithServices(svc Services, opts Options) *App {
 		spawn:     func(fn func()) { go fn() },
 		version:   opts.Version,
 		router:    ui.NewRouter("/upload"),
-		items:     map[string]*itemsState{},
-		probes:    map[string]*probeState{},
-		folders:   map[string]*folderState{},
-		files:     map[string]*filesState{},
+		items:     asyncMap[itemsData]{},
+		probes:    asyncMap[gui.DestinationCapabilityDTO]{},
+		folders:   asyncMap[*gui.FolderListingDTO]{},
+		files:     asyncMap[filesData]{},
 		thumbs:    map[string]*ui.Bitmap{},
 	}
 }
@@ -186,8 +191,9 @@ func (a *App) setAuth(st gui.AuthStatus) {
 		a.welcomeUI = welcomeState{}
 		a.settingsUI = settingsState{}
 		a.backup = backupState{}
-		a.files = map[string]*filesState{}
-		a.items = map[string]*itemsState{}
+		a.files = asyncMap[filesData]{}
+		a.items = asyncMap[itemsData]{}
+		clear(a.thumbs)
 		a.active, a.history, a.transferWarning = nil, nil, ""
 		a.transfersLoaded = false
 		a.rules, a.rulesLoaded = nil, false
@@ -202,8 +208,8 @@ func (a *App) setAuth(st gui.AuthStatus) {
 	case now && (!was || changed):
 		a.usageState = loadIdle
 		a.usage = nil
-		a.probes = map[string]*probeState{}
-		a.folders = map[string]*folderState{}
+		a.probes = asyncMap[gui.DestinationCapabilityDTO]{}
+		a.folders = asyncMap[*gui.FolderListingDTO]{}
 		a.recovery, a.recoveryState = nil, loadIdle
 		a.refreshSettings()
 		a.refreshTransfers()
@@ -212,8 +218,8 @@ func (a *App) setAuth(st gui.AuthStatus) {
 	case !now && was:
 		a.usage, a.usageState = nil, loadIdle
 		a.recovery, a.recoveryState = nil, loadIdle
-		a.probes = map[string]*probeState{}
-		a.folders = map[string]*folderState{}
+		a.probes = asyncMap[gui.DestinationCapabilityDTO]{}
+		a.folders = asyncMap[*gui.FolderListingDTO]{}
 		a.router.Replace("/upload")
 	}
 }
@@ -376,13 +382,15 @@ func (a *App) upsertItem(it gui.TransferItemDTO) {
 	if st == nil || st.state != loadDone || it.ID == "" {
 		return
 	}
-	for i := range st.items {
-		if st.items[i].ID == it.ID {
-			st.items[i] = it
-			return
-		}
+	if st.value.index == nil {
+		st.value = newItemsData(st.value.items)
 	}
-	st.items = append(st.items, it)
+	if i, ok := st.value.index[it.ID]; ok {
+		st.value.items[i] = it
+		return
+	}
+	st.value.index[it.ID] = len(st.value.items)
+	st.value.items = append(st.value.items, it)
 }
 
 func (a *App) upsertRule(r gui.BackupRuleDTO) {
@@ -410,70 +418,31 @@ func (a *App) removeRuleLocal(id string) {
 }
 
 func (a *App) itemsFor(transferID string) *itemsState {
-	st := a.items[transferID]
-	if st == nil {
-		st = &itemsState{}
-		a.items[transferID] = st
-	}
-	if st.state == loadIdle {
-		a.loadItems(transferID)
-	}
-	return st
-}
-
-func (a *App) loadItems(transferID string) {
-	st := a.items[transferID]
-	if st == nil {
-		st = &itemsState{}
-		a.items[transferID] = st
-	}
-	st.state = loadRunning
-	a.do(func(ctx context.Context) func() {
+	return asyncFor(a, a.items, transferID, func(ctx context.Context) (itemsData, error) {
 		items, err := a.svc.Transfers.GetItems(ctx, transferID)
-		return func() {
-			if err != nil {
-				st.state, st.err = loadFailed, errMessage(err)
-				return
-			}
-			st.state, st.items, st.err = loadDone, items, ""
+		if err != nil {
+			return itemsData{}, err
 		}
-	})
+		return newItemsData(items), nil
+	}, nil)
 }
 
 func (a *App) probeFor(nodeID string) *probeState {
-	st := a.probes[nodeID]
-	if st == nil {
-		st = &probeState{}
-		a.probes[nodeID] = st
-	}
-	if st.state == loadIdle {
-		a.loadProbe(nodeID)
-	}
-	return st
-}
-
-func (a *App) loadProbe(nodeID string) {
-	st := a.probes[nodeID]
-	if st == nil {
-		st = &probeState{}
-		a.probes[nodeID] = st
-	}
-	st.state = loadRunning
-	a.do(func(ctx context.Context) func() {
+	return asyncFor(a, a.probes, nodeID, func(ctx context.Context) (gui.DestinationCapabilityDTO, error) {
 		capab, err := a.svc.Transfers.ProbeDestination(ctx, nodeID)
-		return func() {
-			if err != nil {
-				st.state, st.err = loadFailed, errMessage(err)
-				return
-			}
-			st.state, st.capab, st.err = loadDone, *capab, ""
+		if err != nil {
+			return gui.DestinationCapabilityDTO{}, err
 		}
-	})
+		return *capab, nil
+	}, nil)
 }
 
 func (a *App) thumbnail(key string, data []byte) *ui.Bitmap {
 	if bm, ok := a.thumbs[key]; ok {
 		return bm
+	}
+	if len(a.thumbs) >= thumbCacheCap {
+		clear(a.thumbs)
 	}
 	var bm *ui.Bitmap
 	if len(data) > 0 {

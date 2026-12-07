@@ -156,24 +156,10 @@ func (a *App) transfersCard(c *ui.Context, m locales.Messages) {
 		})
 		ui.Divider(c)
 		policies := []string{"skip", "rename", "fail"}
-		labels := make([]string, len(policies))
-		current := ""
-		for i, p := range policies {
-			labels[i] = conflictLabel(m, p, false)
-			if p == s.DefaultConflictPolicy {
-				current = labels[i]
-			}
-		}
 		settingRow(c, m.OptionIfExists(), "", func() {
-			sel := outlined(c, ui.Select(c, &current, labels)).Width(controlWidth).Label(m.OptionIfExists())
-			if sel.Changed() {
-				for i, l := range labels {
-					if l == current {
-						p := policies[i]
-						s.DefaultConflictPolicy = p
-						a.updateSettings(gui.SettingsInput{DefaultConflictPolicy: &p})
-					}
-				}
+			if codeSelect(c, &s.DefaultConflictPolicy, policies, func(code string) string { return conflictLabel(m, code, false) }) {
+				p := s.DefaultConflictPolicy
+				a.updateSettings(gui.SettingsInput{DefaultConflictPolicy: &p})
 			}
 		})
 	})

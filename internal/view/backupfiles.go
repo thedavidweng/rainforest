@@ -18,6 +18,7 @@ const (
 
 type fileNode struct {
 	name     string
+	lower    string
 	dir      bool
 	size     int64
 	count    int
@@ -31,14 +32,14 @@ type fileTree struct {
 	nodes map[string]*fileNode
 }
 
-type filesState struct {
-	state   loadState
+type filesData struct {
 	files   []gui.TrackedFileDTO
 	tree    fileTree
-	err     string
 	outline ui.OutlineState[string]
 	opened  bool
 }
+
+type filesState = asyncEntry[filesData]
 
 func buildFileTree(files []gui.TrackedFileDTO) fileTree {
 	t := fileTree{nodes: map[string]*fileNode{}}
@@ -58,7 +59,7 @@ func buildFileTree(files []gui.TrackedFileDTO) fileTree {
 			key := strings.Join(parts[:i+1], "/")
 			n := t.nodes[key]
 			if n == nil {
-				n = &fileNode{name: part, dir: i < len(parts)-1}
+				n = &fileNode{name: part, lower: strings.ToLower(part), dir: i < len(parts)-1}
 				if n.dir {
 					n.children = []string{}
 				}
@@ -87,7 +88,7 @@ func (t fileTree) sortKeys(keys []string) {
 		if a.dir != b.dir {
 			return a.dir
 		}
-		return strings.ToLower(a.name) < strings.ToLower(b.name)
+		return a.lower < b.lower
 	})
 }
 
@@ -100,43 +101,26 @@ func (t fileTree) children(key string) []string {
 }
 
 func (a *App) filesFor(ruleID string) *filesState {
-	st := a.files[ruleID]
-	if st == nil {
-		st = &filesState{}
-		a.files[ruleID] = st
-	}
-	if st.state == loadIdle {
-		a.loadFiles(ruleID)
-	}
-	return st
+	return asyncFor(a, a.files, ruleID, func(ctx context.Context) (filesData, error) {
+		files, err := a.svc.Backups.Files(ctx, ruleID)
+		if err != nil {
+			return filesData{}, err
+		}
+		return filesData{files: files}, nil
+	}, mergeFileTree)
 }
 
-func (a *App) loadFiles(ruleID string) {
-	st := a.files[ruleID]
-	if st == nil {
-		st = &filesState{}
-		a.files[ruleID] = st
-	}
-	st.state = loadRunning
-	a.do(func(ctx context.Context) func() {
-		files, err := a.svc.Backups.Files(ctx, ruleID)
-		return func() {
-			if err != nil {
-				st.state, st.err = loadFailed, errMessage(err)
-				return
-			}
-			st.state, st.files, st.err = loadDone, files, ""
-			st.tree = buildFileTree(files)
-			if !st.opened {
-				st.opened = true
-				for _, key := range st.tree.roots {
-					if st.tree.nodes[key].dir {
-						st.outline.Open.Add(key)
-					}
-				}
+func mergeFileTree(st *filesState, prev *filesData) {
+	st.value.tree = buildFileTree(st.value.files)
+	st.value.outline, st.value.opened = prev.outline, prev.opened
+	if !st.value.opened {
+		st.value.opened = true
+		for _, key := range st.value.tree.roots {
+			if st.value.tree.nodes[key].dir {
+				st.value.outline.Open.Add(key)
 			}
 		}
-	})
+	}
 }
 
 func (a *App) staleFiles(ruleID string) {
@@ -165,18 +149,18 @@ func (a *App) filesPanel(c *ui.Context, m locales.Messages, rule gui.BackupRuleD
 	t := c.Theme()
 	st := a.filesFor(rule.ID)
 	sectionTitle(c, m.BackupFilesTitle(), func() {
-		if st.state == loadDone && len(st.files) > 0 {
-			ui.Text(c, m.BackupFileCount(len(st.files))).FontSize(12).TextColor(t.TextMuted).Margin(4, 0, 0)
+		if st.state == loadDone && len(st.value.files) > 0 {
+			ui.Text(c, m.BackupFileCount(len(st.value.files))).FontSize(12).TextColor(t.TextMuted).Margin(4, 0, 0)
 		}
 	})
 	switch {
 	case st.state == loadFailed:
 		banner(c, toneDanger, iconWarning, "", st.err, "", nil)
-	case st.state != loadDone && st.files == nil:
+	case st.state != loadDone && st.value.files == nil:
 		ui.Row(c).Justify(ui.Center).Padding(32, 0).Children(func() {
 			ui.Spinner(c).Label(m.CommonLoading())
 		})
-	case len(st.files) == 0:
+	case len(st.value.files) == 0:
 		emptyState(c, iconFolderOpen, m.BackupFilesEmptyTitle(), m.BackupFilesEmptyBody(), "", nil)
 	default:
 		a.fileTreeView(c, m, st)
@@ -185,8 +169,8 @@ func (a *App) filesPanel(c *ui.Context, m locales.Messages, rule gui.BackupRuleD
 
 func (a *App) fileTreeView(c *ui.Context, m locales.Messages, st *filesState) {
 	t := c.Theme()
-	tree := st.tree
-	ui.Outline(c, &st.outline, tree.roots, tree.children, func(key string) {
+	tree := st.value.tree
+	ui.Outline(c, &st.value.outline, tree.roots, tree.children, func(key string) {
 		n := tree.nodes[key]
 		if n.dir {
 			ui.Icon(c, iconFolder).FontSize(18).TextColor(t.TextMuted)

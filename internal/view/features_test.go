@@ -171,10 +171,10 @@ func TestBackupSplitSelectsRuleAndShowsFiles(t *testing.T) {
 		t.Fatalf("selected = %q, want %q", h.app.backup.selected, second.ID)
 	}
 
-	h.app.files[second.ID] = &filesState{state: loadDone, files: []gui.TrackedFileDTO{{RelPath: "2024/a.jpg", Size: 2048, Status: "confirmed"}}}
+	h.app.files[second.ID] = &filesState{state: loadDone, value: filesData{files: []gui.TrackedFileDTO{{RelPath: "2024/a.jpg", Size: 2048, Status: "confirmed"}}}}
 	st := h.app.files[second.ID]
-	st.tree = buildFileTree(st.files)
-	st.outline.Open.Add("2024")
+	st.value.tree = buildFileTree(st.value.files)
+	st.value.outline.Open.Add("2024")
 	h.drain()
 	h.wantText("a.jpg")
 	h.wantText(formatBytes(2048))

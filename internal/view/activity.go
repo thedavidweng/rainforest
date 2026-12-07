@@ -265,11 +265,11 @@ func (a *App) itemList(c *ui.Context, m locales.Messages, transferID string) {
 			ui.Text(c, st.err).TextColor(th.Danger)
 		case st.state != loadDone:
 			ui.Spinner(c).Label(m.ActivityLoadingItems())
-		case len(st.items) == 0:
+		case len(st.value.items) == 0:
 			ui.Text(c, m.ActivityNoItems()).TextColor(th.TextMuted)
 		default:
-			ui.List(c, nil, len(st.items), func(i int) {
-				itemRow(c, m, st.items[i])
+			ui.List(c, nil, len(st.value.items), func(i int) {
+				itemRow(c, m, st.value.items[i])
 			}).MaxHeight(itemListMaxHeight)
 		}
 	})
