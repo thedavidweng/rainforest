@@ -15,11 +15,7 @@ const (
 	pathSeparator    = " › "
 )
 
-type folderState struct {
-	state   loadState
-	listing *gui.FolderListingDTO
-	err     string
-}
+type folderState = asyncEntry[*gui.FolderListingDTO]
 
 type pickerState struct {
 	open       bool
@@ -32,42 +28,13 @@ type pickerState struct {
 }
 
 func (a *App) folderFor(id string) *folderState {
-	st := a.folders[id]
-	if st == nil {
-		st = &folderState{}
-		a.folders[id] = st
-	}
-	if st.state == loadIdle {
-		a.loadFolder(id)
-	}
-	return st
-}
-
-func (a *App) loadFolder(id string) {
-	st := a.folders[id]
-	if st == nil {
-		st = &folderState{}
-		a.folders[id] = st
-	}
-	st.state = loadRunning
-	a.do(func(ctx context.Context) func() {
-		listing, err := a.svc.Transfers.ListFolders(ctx, id)
-		return func() {
-			if err != nil {
-				st.state, st.err = loadFailed, errMessage(err)
-				return
-			}
-			st.state, st.listing, st.err = loadDone, listing, ""
-		}
-	})
+	return asyncFor(a, a.folders, id, func(ctx context.Context) (*gui.FolderListingDTO, error) {
+		return a.svc.Transfers.ListFolders(ctx, id)
+	}, nil)
 }
 
 func (a *App) staleFolders() {
-	for _, st := range a.folders {
-		if st.state != loadRunning {
-			st.state = loadIdle
-		}
-	}
+	a.folders.stale()
 }
 
 func (a *App) destinationPath(m locales.Messages, id, fallbackName string) string {
@@ -76,8 +43,8 @@ func (a *App) destinationPath(m locales.Messages, id, fallbackName string) strin
 	}
 	st := a.folderFor(id)
 	switch {
-	case st.listing != nil:
-		return folderPath(m, st.listing.Path)
+	case st.value != nil:
+		return folderPath(m, st.value.Path)
 	case st.state == loadFailed && fallbackName != "":
 		return fallbackName
 	case st.state == loadFailed:
@@ -147,8 +114,8 @@ func (a *App) pickerDialog(c *ui.Context) {
 func (a *App) pickerCrumbs(c *ui.Context, m locales.Messages, st *folderState) {
 	p := &a.picker
 	var path []gui.FolderRefDTO
-	if st.listing != nil {
-		path = st.listing.Path
+	if st.value != nil {
+		path = st.value.Path
 	}
 	labels := folderNames(m, path)
 	p.crumb = len(labels) - 1
@@ -166,28 +133,28 @@ func (a *App) pickerFolders(c *ui.Context, m locales.Messages, st *folderState) 
 	p := &a.picker
 	ui.Column(c).Height(pickerListHeight).Radius(radiusField).Border(1, t.Border).Clip().Children(func() {
 		switch {
-		case st.listing == nil && st.state == loadFailed:
+		case st.value == nil && st.state == loadFailed:
 			ui.Column(c).Grow(1).Center().Gap(10).Padding(16).Children(func() {
 				errorText(c, "", st.err).TextColor(t.Danger).TextAlign(ui.Center)
 				if secondaryButton(c, nil, m.CommonRetry(), false).Clicked() {
 					st.state = loadIdle
 				}
 			})
-		case st.listing == nil:
+		case st.value == nil:
 			ui.Column(c).Grow(1).Center().Children(func() { ui.Spinner(c).Label(m.CommonLoading()) })
-		case len(st.listing.Folders) == 0:
+		case len(st.value.Folders) == 0:
 			ui.Column(c).Grow(1).Center().Children(func() {
 				ui.Text(c, m.PickerEmpty()).TextColor(t.TextMuted)
 			})
 		default:
-			folders := st.listing.Folders
+			folders := st.value.Folders
 			p.list.Key = func(i int) any { return folders[i].ID }
 			ui.List(c, &p.list, len(folders), func(i int) {
 				a.pickerRow(c.Key(folders[i].ID), folders[i])
 			}).Grow(1).Padding(4)
 		}
 	})
-	if st.listing != nil && st.listing.Truncated {
+	if st.value != nil && st.value.Truncated {
 		ui.Text(c, m.PickerTruncated()).FontSize(12).TextColor(t.TextMuted)
 	}
 }
@@ -236,8 +203,8 @@ func (a *App) pickerFooter(c *ui.Context, m locales.Messages, st *folderState) {
 		if secondaryButton(c, nil, m.CommonCancel(), false).Clicked() {
 			p.open = false
 		}
-		if primaryButton(c, nil, m.PickerChoose(), st.listing == nil).Clicked() {
-			a.pickerConfirm(st.listing.ID)
+		if primaryButton(c, nil, m.PickerChoose(), st.value == nil).Clicked() {
+			a.pickerConfirm(st.value.ID)
 		}
 	})
 }

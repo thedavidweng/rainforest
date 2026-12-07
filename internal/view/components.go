@@ -270,6 +270,26 @@ func relativeTime(c *ui.Context, rfc3339 string) string {
 	return i18n.FormatDate(c.Region().FormatLocale(c.Locale()), at, i18n.DateOptions{Date: i18n.MediumStyle})
 }
 
+func codeSelect(c *ui.Context, value *string, codes []string, label func(string) string) bool {
+	labels := make([]string, len(codes))
+	current := ""
+	for i, code := range codes {
+		labels[i] = label(code)
+		if code == *value {
+			current = labels[i]
+		}
+	}
+	if !outlined(c, ui.Select(c, &current, labels)).Changed() {
+		return false
+	}
+	for i := range labels {
+		if labels[i] == current {
+			*value = codes[i]
+		}
+	}
+	return true
+}
+
 func dialogFrame(c *ui.Context, backdrop, panel ui.Element, width float32) {
 	t := c.Theme()
 	backdrop.Background(ui.RGBA(0, 0, 0, 0.45))

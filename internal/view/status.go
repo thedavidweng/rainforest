@@ -124,7 +124,7 @@ func probeStatus(m locales.Messages, st *probeState) (string, tone) {
 	if st.state == loadFailed {
 		return m.DestUnavailable(), toneDanger
 	}
-	return capabilityStatus(m, st.capab.Status)
+	return capabilityStatus(m, st.value.Status)
 }
 
 func kindLabel(m locales.Messages, kind string) string {

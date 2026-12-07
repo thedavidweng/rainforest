@@ -26,15 +26,20 @@ type restoreChoice struct {
 }
 
 type restoreState struct {
-	mode      int
-	selected  map[string]*bool
-	list      ui.ListState
-	container string
-	folderID  string
-	ids       string
-	dest      string
-	conflict  string
-	starting  bool
+	mode        int
+	selected    map[string]*bool
+	list        ui.ListState
+	container   string
+	folderID    string
+	ids         string
+	dest        string
+	conflict    string
+	starting    bool
+	itemsSrc    *gui.RecoverySourcesDTO
+	itemsCache  []gui.TransferItemDTO
+	choiceSrc   *gui.RecoverySourcesDTO
+	choiceLang  locales.Messages
+	choiceCache []restoreChoice
 }
 
 func (a *App) restorePage(c *ui.Context, r *ui.Route) {
@@ -113,15 +118,21 @@ func (a *App) restoreModes(c *ui.Context, m locales.Messages) {
 }
 
 func (a *App) restoreItems() []gui.TransferItemDTO {
-	if a.recovery == nil {
+	rec := a.recovery
+	if rec == nil {
 		return nil
 	}
+	rs := &a.restore
+	if rs.itemsSrc == rec {
+		return rs.itemsCache
+	}
 	var out []gui.TransferItemDTO
-	for i := range a.recovery.ConfirmedItems {
-		if a.recovery.ConfirmedItems[i].RemoteNodeID != "" {
-			out = append(out, a.recovery.ConfirmedItems[i])
+	for i := range rec.ConfirmedItems {
+		if rec.ConfirmedItems[i].RemoteNodeID != "" {
+			out = append(out, rec.ConfirmedItems[i])
 		}
 	}
+	rs.itemsSrc, rs.itemsCache = rec, out
 	return out
 }
 
@@ -249,8 +260,13 @@ func (a *App) restoreRow(c *ui.Context, it gui.TransferItemDTO) {
 }
 
 func (a *App) restoreChoices(m locales.Messages) []restoreChoice {
-	if a.recovery == nil {
+	rec := a.recovery
+	if rec == nil {
 		return nil
+	}
+	rs := &a.restore
+	if rs.choiceSrc == rec && rs.choiceLang == m {
+		return rs.choiceCache
 	}
 	seen := map[string]int{}
 	var out []restoreChoice
@@ -261,12 +277,13 @@ func (a *App) restoreChoices(m locales.Messages) []restoreChoice {
 		}
 		out = append(out, restoreChoice{label: label, id: id, album: album})
 	}
-	for _, al := range a.recovery.Albums {
+	for _, al := range rec.Albums {
 		add(m.RestoreAlbumOption(al.Name), al.ID, true)
 	}
-	for _, f := range a.recovery.Folders {
+	for _, f := range rec.Folders {
 		add(m.RestoreFolderOption(f.Name), f.ID, false)
 	}
+	rs.choiceSrc, rs.choiceLang, rs.choiceCache = rec, m, out
 	return out
 }
 

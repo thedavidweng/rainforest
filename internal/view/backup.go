@@ -507,28 +507,10 @@ func (a *App) folderFooter(c *ui.Context, m locales.Messages) {
 	})
 }
 
-func codeSelect(c *ui.Context, value *string, codes []string, label func(string) string) {
-	labels := make([]string, len(codes))
-	current := ""
-	for i, code := range codes {
-		labels[i] = label(code)
-		if code == *value {
-			current = labels[i]
-		}
-	}
-	if outlined(c, ui.Select(c, &current, labels)).Changed() {
-		for i := range labels {
-			if labels[i] == current {
-				*value = codes[i]
-			}
-		}
-	}
-}
-
 func (a *App) folderStructureSupported(nodeID string) bool {
 	if nodeID == "" {
 		return true
 	}
 	st := a.probeFor(nodeID)
-	return st.state != loadDone || st.capab.StructureSupported
+	return st.state != loadDone || st.value.StructureSupported
 }

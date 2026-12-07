@@ -109,10 +109,10 @@ func TestActivityExpandLoadsItems(t *testing.T) {
 	h := newHarness(t, true)
 	h.start()
 	seedActivity(h)
-	h.app.items["h2"] = &itemsState{state: loadDone, items: []gui.TransferItemDTO{
+	h.app.items["h2"] = &itemsState{state: loadDone, value: newItemsData([]gui.TransferItemDTO{
 		{ID: "i1", TransferID: "h2", Name: "IMG_0001.jpg", Size: 2048, Status: "confirmed", RemoteNodeID: "node-abc"},
 		{ID: "i2", TransferID: "h2", Name: "IMG_0002.jpg", Size: 4096, Status: "failed", ErrorMessage: "Upload rejected"},
-	}}
+	})}
 	row := h.tt
 	if err := row.Click(locales.CommonExpand()); err != nil {
 		t.Fatal(err)

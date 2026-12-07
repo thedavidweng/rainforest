@@ -13,6 +13,7 @@ import (
 const (
 	recentTransfers = 4
 	maxThumbs       = 24
+	thumbCacheCap   = 128
 	thumbColumns    = 8
 	reviewWidth     = 640
 	dropZoneHeight  = 280
@@ -354,17 +355,7 @@ func (a *App) reviewOptions(c *ui.Context, m locales.Messages) {
 			})
 		}
 		ui.Field(c, m.OptionIfExists(), func() {
-			chosen := conflictLabel(m, r.conflict, false)
-			labels := make([]string, len(conflictPolicies))
-			for i, p := range conflictPolicies {
-				labels[i] = conflictLabel(m, p, false)
-			}
-			if outlined(c, ui.Select(c, &chosen, labels)).MaxWidth(260).Changed() {
-				for i, l := range labels {
-					if l == chosen {
-						r.conflict = conflictPolicies[i]
-					}
-				}
+			if codeSelect(c, &r.conflict, conflictPolicies, func(code string) string { return conflictLabel(m, code, false) }) {
 				a.replan()
 			}
 		})
