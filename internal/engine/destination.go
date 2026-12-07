@@ -146,12 +146,7 @@ func (e *Engine) associateAlbum(ctx context.Context, st *store.Store, client *ap
 		item.ErrorMessage = ""
 	}
 	item.UpdatedAt = time.Now().UTC()
-	if err := st.UpdateTransferItem(context.Background(), *item); err != nil {
-		return
-	}
-	if tr, err := recomputeAndPersistTransfer(context.Background(), st, item.TransferID, ""); err == nil {
-		e.emitTransferProgress(tr, *item)
-	}
+	_ = st.UpdateTransferItem(context.Background(), *item)
 }
 
 func reconciledStatus(d DestinationCapability) store.ItemStatus {

@@ -234,6 +234,7 @@ func (e *Engine) SetBackupsStopped(ctx context.Context, stopped bool) error {
 	if err := st.UpdateSettings(ctx, cfg); err != nil {
 		return err
 	}
+	e.backupsStopped.Store(stopped)
 	if stopped {
 		e.cancelAllActiveBackupTransfers(ctx)
 	}
@@ -520,6 +521,7 @@ func (e *Engine) ScanNow(ctx context.Context, ruleID string) (*store.Transfer, e
 	}
 
 	if len(reconcileCandidates) > 0 {
+		affectedTransfers := map[string]bool{}
 		for i := range reconcileCandidates {
 			rc := &reconcileCandidates[i]
 			probeItem := store.TransferItem{
@@ -555,9 +557,7 @@ func (e *Engine) ScanNow(ctx context.Context, ruleID string) (*store.Transfer, e
 					rc.existingItem.ErrorMessage = ""
 					rc.existingItem.UpdatedAt = syncedAt
 					_ = st.UpdateTransferItem(ctx, *rc.existingItem)
-					if updTr, uErr := recomputeAndPersistTransfer(ctx, st, rc.existingItem.TransferID, ""); uErr == nil {
-						e.emitTransferStage(updTr)
-					}
+					affectedTransfers[rc.existingItem.TransferID] = true
 				}
 				continue
 			}
@@ -566,6 +566,11 @@ func (e *Engine) ScanNow(ctx context.Context, ruleID string) (*store.Transfer, e
 				continue
 			}
 			scanWarnings = append(scanWarnings, fmt.Sprintf("%s: awaiting upload confirmation (will not auto-replay without manual retry)", rc.name))
+		}
+		for transferID := range affectedTransfers {
+			if updTr, uErr := e.recomputeAndSeed(ctx, st, transferID, ""); uErr == nil {
+				e.emitTransferStage(updTr)
+			}
 		}
 	}
 
@@ -651,51 +656,39 @@ func (e *Engine) ScanNow(ctx context.Context, ruleID string) (*store.Transfer, e
 		cancel()
 	}()
 
-	workerCount := 2
-	if cfg, sErr := st.GetSettings(ctx); sErr == nil && cfg.MaxUploadConcurrency > 0 {
-		workerCount = cfg.MaxUploadConcurrency
-	}
-	if workerCount > len(candidates) && len(candidates) > 0 {
-		workerCount = len(candidates)
-	}
-	if workerCount <= 0 {
-		workerCount = 1
-	}
+	e.backupsStopped.Store(e.isBackupsStopped(runCtx))
+	e.seedLive(tr, items)
 
-	indexCh := make(chan int, len(candidates))
+	workerCount := resolveWorkerCount(runCtx, st, len(candidates))
+
+	indexes := make([]int, len(candidates))
 	for i := range candidates {
-		indexCh <- i
+		indexes[i] = i
 	}
-	close(indexCh)
 
 	var errMu sync.Mutex
 	var lastRuleErr string
 	if len(scanWarnings) > 0 {
 		lastRuleErr = strings.Join(scanWarnings, "; ")
 	}
-	var wg sync.WaitGroup
-	for range workerCount {
-		wg.Go(func() {
-			for idx := range indexCh {
-				if wErr := ctrl.waitIfPaused(runCtx); wErr != nil {
-					return
-				}
-				if e.isBackupsStopped(runCtx) {
-					cancel()
-					return
-				}
-				itemErr := e.processSingleBackupItem(runCtx, st, client, destination, rule, tr, candidates[idx], items[idx])
-				if itemErr != "" {
-					errMu.Lock()
-					if lastRuleErr == "" {
-						lastRuleErr = itemErr
-					}
-					errMu.Unlock()
-				}
+	runWorkerPool(runCtx, ctrl, workerCount, indexes, func(idx int) bool {
+		if e.backupsStopped.Load() {
+			cancel()
+			return false
+		}
+		item := items[idx]
+		prevStatus, prevBytes := item.Status, item.BytesDone
+		itemErr, updatedItem := e.processSingleBackupItem(runCtx, st, client, destination, rule, tr, candidates[idx], item)
+		e.completeTransferItem(st, tr.ID, prevStatus, prevBytes, updatedItem)
+		if itemErr != "" {
+			errMu.Lock()
+			if lastRuleErr == "" {
+				lastRuleErr = itemErr
 			}
-		})
-	}
-	wg.Wait()
+			errMu.Unlock()
+		}
+		return true
+	})
 
 	bgCtx := context.Background()
 	if errors.Is(runCtx.Err(), context.Canceled) {
@@ -714,7 +707,7 @@ func (e *Engine) ScanNow(ctx context.Context, ruleID string) (*store.Transfer, e
 		}
 	}
 
-	finalTr, _ := recomputeAndPersistTransfer(bgCtx, st, tr.ID, "")
+	finalTr, _ := e.recomputeAndSeed(bgCtx, st, tr.ID, "")
 	e.emitTransferStage(finalTr)
 	scanDone := time.Now().UTC()
 	if lastRuleErr == "" && (finalTr.Stage == store.StageFailed || finalTr.Stage == store.StagePartial || finalTr.Stage == store.StageUnconfirmed) {
@@ -752,7 +745,7 @@ func (e *Engine) processSingleBackupItem(
 	tr store.Transfer,
 	c backupCandidate,
 	item store.TransferItem,
-) string {
+) (string, store.TransferItem) {
 	bgCtx := context.Background()
 	if item.RemoteNodeID == "" {
 		statBefore, sErr := os.Stat(c.absPath)
@@ -761,7 +754,7 @@ func (e *Engine) processSingleBackupItem(
 			item.ErrorMessage = formatErrMsg(sErr)
 			item.UpdatedAt = time.Now().UTC()
 			_ = st.UpdateTransferItem(bgCtx, item)
-			return ""
+			return "", item
 		}
 		sizeBefore := statBefore.Size()
 		mtimeBefore := statBefore.ModTime().UnixNano()
@@ -770,22 +763,18 @@ func (e *Engine) processSingleBackupItem(
 			item.ErrorMessage = errFileModifiedMidFlight.Error()
 			item.UpdatedAt = time.Now().UTC()
 			_ = st.UpdateTransferItem(bgCtx, item)
-			return ""
+			return "", item
 		}
 	}
 	tracked := store.TrackedFile{BackupRuleID: rule.ID, RelPath: c.relPath, AbsPath: c.absPath, Size: c.size, MtimeNs: c.mtimeNs}
-	e.processSingleUploadItem(ctx, st, client, destination, tr, item, c.reconcileOnly, &tracked)
-	updated, err := st.GetTransferItem(bgCtx, item.ID)
-	if err != nil {
-		return formatErrMsg(err)
-	}
+	updated := e.processSingleUploadItem(ctx, st, client, destination, tr, item, c.reconcileOnly, &tracked)
 	if err := st.UpsertTrackedFile(bgCtx, store.TrackedFile{
 		BackupRuleID: rule.ID, RelPath: c.relPath, AbsPath: c.absPath, Size: c.size, MtimeNs: c.mtimeNs,
 		MD5: updated.MD5, RemoteNodeID: updated.RemoteNodeID, Status: updated.Status, LastSyncedAt: updated.UpdatedAt,
 	}); err != nil {
-		return formatErrMsg(err)
+		return formatErrMsg(err), updated
 	}
-	return updated.ErrorMessage
+	return updated.ErrorMessage, updated
 }
 
 func backupRemoteDir(rule store.BackupRule, d DestinationCapability, relPath string) string {

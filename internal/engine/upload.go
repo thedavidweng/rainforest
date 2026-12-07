@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -234,7 +233,7 @@ func (e *Engine) CancelTransfer(ctx context.Context, transferID string) error {
 		}
 	}
 
-	updated, err := recomputeAndPersistTransfer(ctx, st, transferID, store.StageCancelled)
+	updated, err := e.recomputeAndSeed(ctx, st, transferID, store.StageCancelled)
 	if err != nil {
 		return err
 	}
@@ -310,30 +309,8 @@ func (e *Engine) RetryTransfer(ctx context.Context, transferID string) (*store.T
 }
 
 func (e *Engine) launchUploadWorkers(transferID string, checkRemoteBeforePost bool) {
-	runCtx, cancel := context.WithCancel(context.Background())
-	ctrl := newTransferControl(cancel)
-
-	e.activeMu.Lock()
-	if existing, ok := e.active[transferID]; ok && existing == ctrl {
-		existing.setPaused(false)
-		e.activeMu.Unlock()
-		cancel()
-		return
-	}
-	e.active[transferID] = ctrl
-	e.activeMu.Unlock()
-
-	e.bgWG.Go(func() {
-		defer func() {
-			e.activeMu.Lock()
-			if e.active[transferID] == ctrl {
-				delete(e.active, transferID)
-			}
-			e.activeMu.Unlock()
-			close(ctrl.doneCh)
-			cancel()
-		}()
-		e.executeUploadTransfer(runCtx, transferID, ctrl, checkRemoteBeforePost)
+	e.launchTransfer(transferID, func(ctx context.Context, ctrl *activeTransferControl) {
+		e.executeUploadTransfer(ctx, transferID, ctrl, checkRemoteBeforePost)
 	})
 }
 
@@ -372,43 +349,29 @@ func (e *Engine) executeUploadTransfer(ctx context.Context, transferID string, c
 	if err != nil {
 		return
 	}
+	e.seedLive(tr, items)
 
-	workerCount := 2
-	if cfg, sErr := st.GetSettings(ctx); sErr == nil && cfg.MaxUploadConcurrency > 0 {
-		workerCount = cfg.MaxUploadConcurrency
-	}
-	if workerCount > len(items) && len(items) > 0 {
-		workerCount = len(items)
-	}
-	if workerCount <= 0 {
-		workerCount = 1
-	}
+	workerCount := resolveWorkerCount(ctx, st, len(items))
 
-	indexCh := make(chan int, len(items))
+	var indexes []int
 	for i := range items {
 		if items[i].Status == store.ItemStatusQueued || items[i].Status == store.ItemStatusUnconfirmed {
-			indexCh <- i
+			indexes = append(indexes, i)
 		}
 	}
-	close(indexCh)
 
-	var wg sync.WaitGroup
-	for range workerCount {
-		wg.Go(func() {
-			for idx := range indexCh {
-				if wErr := ctrl.waitIfPaused(ctx); wErr != nil {
-					return
-				}
-				e.processSingleUploadItem(ctx, st, client, destination, tr, items[idx], checkRemoteBeforePost, nil)
-			}
-		})
-	}
-	wg.Wait()
+	runWorkerPool(ctx, ctrl, workerCount, indexes, func(idx int) bool {
+		item := items[idx]
+		prevStatus, prevBytes := item.Status, item.BytesDone
+		item = e.processSingleUploadItem(ctx, st, client, destination, tr, item, checkRemoteBeforePost, nil)
+		e.completeTransferItem(st, transferID, prevStatus, prevBytes, item)
+		return true
+	})
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
-	finalTr, err := recomputeAndPersistTransfer(context.Background(), st, transferID, "")
+	finalTr, err := e.recomputeAndSeed(context.Background(), st, transferID, "")
 	if err == nil {
 		e.emitTransferStage(finalTr)
 	}
@@ -423,18 +386,18 @@ func (e *Engine) processSingleUploadItem(
 	item store.TransferItem,
 	checkRemoteBeforePost bool,
 	tracked *store.TrackedFile,
-) {
+) store.TransferItem {
 	if client == nil || client != e.Client() {
 		item.Status = store.ItemStatusFailed
 		item.ErrorMessage = ErrOffline.Error()
 		item.UpdatedAt = time.Now().UTC()
 		_ = st.UpdateTransferItem(context.Background(), item)
-		return
+		return item
 	}
 
 	if destination.Kind == string(aphotos.NodeKindVisualCollection) && item.RemoteNodeID != "" {
 		e.associateAlbum(ctx, st, client, destination, &item, tracked)
-		return
+		return item
 	}
 
 	infoBefore, statErr := os.Stat(item.LocalPath)
@@ -443,7 +406,7 @@ func (e *Engine) processSingleUploadItem(
 		item.ErrorMessage = formatErrMsg(statErr)
 		item.UpdatedAt = time.Now().UTC()
 		_ = st.UpdateTransferItem(context.Background(), item)
-		return
+		return item
 	}
 	mtimeBefore := infoBefore.ModTime().UnixNano()
 	sizeBefore := infoBefore.Size()
@@ -458,7 +421,7 @@ func (e *Engine) processSingleUploadItem(
 				item.ErrorMessage = errFileModifiedMidFlight.Error()
 				item.UpdatedAt = time.Now().UTC()
 				_ = st.UpdateTransferItem(context.Background(), item)
-				return
+				return item
 			}
 		}
 		existing, fErr := findExistingInDestination(ctx, client, destination, item)
@@ -467,7 +430,7 @@ func (e *Engine) processSingleUploadItem(
 			item.ErrorMessage = formatErrMsg(fErr)
 			item.UpdatedAt = time.Now().UTC()
 			_ = st.UpdateTransferItem(context.Background(), item)
-			return
+			return item
 		}
 		if existing != nil && strings.TrimSpace(existing.ID) != "" {
 			item.Status = store.ItemStatusConfirmed
@@ -479,10 +442,7 @@ func (e *Engine) processSingleUploadItem(
 				e.associateAlbum(ctx, st, client, destination, &item, tracked)
 			}
 			_ = st.UpdateTransferItem(context.Background(), item)
-			if curTr, rErr := recomputeAndPersistTransfer(context.Background(), st, tr.ID, ""); rErr == nil {
-				e.emitTransferProgress(curTr, item)
-			}
-			return
+			return item
 		}
 	}
 
@@ -499,7 +459,7 @@ func (e *Engine) processSingleUploadItem(
 		item.ErrorMessage = "Cannot prepare destination folder: " + formatErrMsg(pErr)
 		item.UpdatedAt = time.Now().UTC()
 		_ = st.UpdateTransferItem(context.Background(), item)
-		return
+		return item
 	}
 
 	res, upErr := client.UploadFile(ctx, item.LocalPath, aphotos.UploadOptions{
@@ -519,7 +479,7 @@ func (e *Engine) processSingleUploadItem(
 		item.ErrorMessage = errFileModifiedMidFlight.Error()
 		item.UpdatedAt = time.Now().UTC()
 		_ = st.UpdateTransferItem(context.Background(), item)
-		return
+		return item
 	}
 
 	if res != nil && res.MD5 != "" {
@@ -565,7 +525,5 @@ func (e *Engine) processSingleUploadItem(
 	}
 	item.UpdatedAt = time.Now().UTC()
 	_ = st.UpdateTransferItem(context.Background(), item)
-	if curTr, rErr := recomputeAndPersistTransfer(context.Background(), st, tr.ID, ""); rErr == nil {
-		e.emitTransferProgress(curTr, item)
-	}
+	return item
 }

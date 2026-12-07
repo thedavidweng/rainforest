@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/thedavidweng/amazon-photos/pkg/aphotos"
@@ -98,10 +99,14 @@ type Engine struct {
 	activeMu sync.Mutex
 	active   map[string]*activeTransferControl
 
-	liveMu sync.Mutex
-	live   map[string]*transferLive
+	liveMu      sync.Mutex
+	live        map[string]*transferLive
+	terminalIDs map[string]struct{}
+	terminalQ   []string
 
 	thumbs thumbnailCache
+
+	backupsStopped atomic.Bool
 
 	scanMu   sync.Mutex
 	scanning map[string]string
@@ -169,15 +174,20 @@ func (e *Engine) SetObserver(obs Observer) {
 
 func (e *Engine) emitTransferStage(tr store.Transfer) {
 	if tr.ID != "" {
+		terminal := store.IsTerminalStage(tr.Stage)
 		st := e.transferLive(tr.ID)
 		st.mu.Lock()
 		if st.base.ID == "" || !tr.UpdatedAt.Before(st.base.UpdatedAt) {
 			st.base = tr
 		}
-		if store.IsTerminalStage(tr.Stage) {
+		if terminal {
 			st.inflight = nil
 		}
 		st.mu.Unlock()
+		if terminal {
+			e.markTerminal(tr.ID)
+			e.pruneLive(tr.ID)
+		}
 	}
 	e.mu.RLock()
 	fn := e.observer.OnTransferStage
@@ -190,12 +200,13 @@ func (e *Engine) emitTransferStage(tr store.Transfer) {
 func (e *Engine) emitTransferProgress(tr store.Transfer, item store.TransferItem) {
 	out := tr
 	if tr.ID != "" {
-		st := e.transferLive(tr.ID)
-		st.mu.Lock()
-		delete(st.inflight, item.ID)
-		st.base = tr
-		out = st.snapshotLocked()
-		st.mu.Unlock()
+		if st := e.lookupLive(tr.ID); st != nil {
+			st.mu.Lock()
+			delete(st.inflight, item.ID)
+			st.base = tr
+			out = st.snapshotLocked()
+			st.mu.Unlock()
+		}
 	}
 	e.emitTransferProgressRaw(out, item)
 }
@@ -206,6 +217,9 @@ func (e *Engine) emitTransferProgress(tr store.Transfer, item store.TransferItem
 func (e *Engine) emitLiveByteProgress(fallback store.Transfer, item store.TransferItem) {
 	if fallback.ID == "" {
 		e.emitTransferProgressRaw(fallback, item)
+		return
+	}
+	if e.isTerminal(fallback.ID) {
 		return
 	}
 	st := e.transferLive(fallback.ID)
@@ -239,6 +253,280 @@ type transferLive struct {
 	mu       sync.Mutex
 	base     store.Transfer
 	inflight map[string]int64
+	counts   liveCounts
+	seeded   bool
+}
+
+type liveCounts struct {
+	bytesDone    int64
+	bytesTotal   int64
+	total        int
+	done         int
+	skipped      int
+	failed       int
+	unconfirmed  int
+	cancelled    int
+	active       int
+	albumPending int
+	firstErr     string
+}
+
+func (c *liveCounts) addItem(it store.TransferItem, sign int) {
+	switch it.Status {
+	case store.ItemStatusAlbumPending:
+		c.albumPending += sign
+		c.bytesDone += int64(sign) * it.Size
+	case store.ItemStatusConfirmed:
+		c.done += sign
+		c.bytesDone += int64(sign) * it.Size
+	case store.ItemStatusSkipped:
+		c.skipped += sign
+		c.bytesDone += int64(sign) * it.Size
+	case store.ItemStatusFailed:
+		c.failed += sign
+	case store.ItemStatusUnconfirmed:
+		c.unconfirmed += sign
+	case store.ItemStatusCancelled:
+		c.cancelled += sign
+	case store.ItemStatusRunning, store.ItemStatusQueued:
+		c.active += sign
+		c.bytesDone += int64(sign) * it.BytesDone
+	}
+	if sign > 0 && c.firstErr == "" {
+		switch it.Status {
+		case store.ItemStatusAlbumPending, store.ItemStatusFailed, store.ItemStatusUnconfirmed:
+			c.firstErr = it.ErrorMessage
+		}
+	}
+}
+
+func countsFromItems(items []store.TransferItem) liveCounts {
+	var c liveCounts
+	c.total = len(items)
+	for i := range items {
+		c.bytesTotal += items[i].Size
+		c.addItem(items[i], 1)
+	}
+	return c
+}
+
+func deriveStage(forceStage store.TransferStage, c liveCounts, prev store.TransferStage) store.TransferStage {
+	switch {
+	case forceStage != "":
+		return forceStage
+	case c.active > 0:
+		if prev == store.StagePaused {
+			return store.StagePaused
+		}
+		return store.StageRunning
+	case c.albumPending > 0:
+		return store.StagePartial
+	case c.unconfirmed > 0:
+		return store.StageUnconfirmed
+	case c.cancelled > 0 && c.done == 0 && c.failed == 0:
+		return store.StageCancelled
+	case c.failed > 0 && (c.done > 0 || c.skipped > 0):
+		return store.StagePartial
+	case c.failed > 0:
+		return store.StageFailed
+	default:
+		return store.StageCompleted
+	}
+}
+
+func applyCounts(tr *store.Transfer, c liveCounts, forceStage store.TransferStage) {
+	tr.BytesDone = c.bytesDone
+	if c.bytesTotal > 0 {
+		tr.BytesTotal = c.bytesTotal
+	}
+	tr.ItemsDone = c.done
+	tr.ItemsSkipped = c.skipped
+	tr.ItemsFailed = c.failed
+	tr.ItemsUnconfirmed = c.unconfirmed + c.albumPending
+	tr.ItemsTotal = c.total
+	tr.Stage = deriveStage(forceStage, c, tr.Stage)
+	if c.firstErr != "" && tr.ErrorMessage == "" {
+		tr.ErrorMessage = aphotos.Redact(c.firstErr)
+	}
+	now := time.Now().UTC()
+	tr.UpdatedAt = now
+	if store.IsTerminalStage(tr.Stage) && tr.FinishedAt == nil {
+		tr.FinishedAt = &now
+	}
+}
+
+func (e *Engine) markTerminal(id string) {
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
+	if e.terminalIDs == nil {
+		e.terminalIDs = map[string]struct{}{}
+	}
+	if _, ok := e.terminalIDs[id]; ok {
+		return
+	}
+	e.terminalIDs[id] = struct{}{}
+	e.terminalQ = append(e.terminalQ, id)
+	if len(e.terminalQ) > 512 {
+		delete(e.terminalIDs, e.terminalQ[0])
+		e.terminalQ = e.terminalQ[1:]
+	}
+}
+
+func (e *Engine) isTerminal(id string) bool {
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
+	_, ok := e.terminalIDs[id]
+	return ok
+}
+
+func (e *Engine) unmarkTerminal(id string) {
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
+	delete(e.terminalIDs, id)
+}
+
+func (e *Engine) lookupLive(id string) *transferLive {
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
+	return e.live[id]
+}
+
+func (e *Engine) pruneLive(id string) {
+	e.liveMu.Lock()
+	delete(e.live, id)
+	e.liveMu.Unlock()
+}
+
+func (e *Engine) seedLive(tr store.Transfer, items []store.TransferItem) {
+	e.unmarkTerminal(tr.ID)
+	lv := e.transferLive(tr.ID)
+	lv.mu.Lock()
+	lv.counts = countsFromItems(items)
+	lv.seeded = true
+	lv.base = tr
+	applyCounts(&lv.base, lv.counts, "")
+	lv.mu.Unlock()
+}
+
+func (e *Engine) recomputeAndSeed(ctx context.Context, st *store.Store, transferID string, forceStage store.TransferStage) (store.Transfer, error) {
+	tr, counts, err := recomputeAndPersistTransfer(ctx, st, transferID, forceStage)
+	if err != nil {
+		return tr, err
+	}
+	lv := e.transferLive(transferID)
+	lv.mu.Lock()
+	lv.counts = counts
+	lv.seeded = true
+	lv.base = tr
+	if store.IsTerminalStage(tr.Stage) {
+		lv.inflight = nil
+	}
+	lv.mu.Unlock()
+	if store.IsTerminalStage(tr.Stage) {
+		e.pruneLive(transferID)
+	} else {
+		e.unmarkTerminal(transferID)
+	}
+	return tr, nil
+}
+
+func (e *Engine) completeTransferItem(st *store.Store, transferID string, prevStatus store.ItemStatus, prevBytes int64, item store.TransferItem) {
+	lv := e.lookupLive(transferID)
+	if lv == nil {
+		if tr, err := e.recomputeAndSeed(context.Background(), st, transferID, ""); err == nil {
+			e.emitTransferProgress(tr, item)
+		}
+		return
+	}
+	lv.mu.Lock()
+	if !lv.seeded {
+		lv.mu.Unlock()
+		return
+	}
+	lv.counts.addItem(store.TransferItem{Status: prevStatus, Size: item.Size, BytesDone: prevBytes}, -1)
+	lv.counts.addItem(item, 1)
+	tr := lv.base
+	applyCounts(&tr, lv.counts, "")
+	terminal := store.IsTerminalStage(tr.Stage)
+	err := st.UpdateTransfer(context.Background(), tr)
+	if err == nil {
+		lv.base = tr
+	}
+	lv.mu.Unlock()
+	if err != nil {
+		return
+	}
+	if terminal {
+		e.pruneLive(transferID)
+		e.emitTransferStage(tr)
+		return
+	}
+	e.emitTransferProgress(tr, item)
+}
+
+func (e *Engine) launchTransfer(transferID string, run func(ctx context.Context, ctrl *activeTransferControl)) {
+	runCtx, cancel := context.WithCancel(context.Background())
+	ctrl := newTransferControl(cancel)
+
+	e.activeMu.Lock()
+	if existing := e.active[transferID]; existing != nil {
+		existing.setPaused(false)
+		e.activeMu.Unlock()
+		cancel()
+		return
+	}
+	e.active[transferID] = ctrl
+	e.activeMu.Unlock()
+
+	e.bgWG.Go(func() {
+		defer func() {
+			e.activeMu.Lock()
+			if e.active[transferID] == ctrl {
+				delete(e.active, transferID)
+			}
+			e.activeMu.Unlock()
+			close(ctrl.doneCh)
+			cancel()
+		}()
+		run(runCtx, ctrl)
+	})
+}
+
+func resolveWorkerCount(ctx context.Context, st *store.Store, itemCount int) int {
+	workerCount := 2
+	if cfg, sErr := st.GetSettings(ctx); sErr == nil && cfg.MaxUploadConcurrency > 0 {
+		workerCount = cfg.MaxUploadConcurrency
+	}
+	if workerCount > itemCount && itemCount > 0 {
+		workerCount = itemCount
+	}
+	if workerCount <= 0 {
+		workerCount = 1
+	}
+	return workerCount
+}
+
+func runWorkerPool(ctx context.Context, ctrl *activeTransferControl, workers int, indexes []int, fn func(idx int) bool) {
+	indexCh := make(chan int, len(indexes))
+	for _, i := range indexes {
+		indexCh <- i
+	}
+	close(indexCh)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for idx := range indexCh {
+				if wErr := ctrl.waitIfPaused(ctx); wErr != nil {
+					return
+				}
+				if !fn(idx) {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (e *Engine) transferLive(id string) *transferLive {
@@ -408,7 +696,7 @@ func (e *Engine) ReconcileOnStartup(ctx context.Context) error {
 			}
 		}
 
-		updatedTr, rErr := recomputeAndPersistTransfer(ctx, st, tr.ID, "")
+		updatedTr, rErr := e.recomputeAndSeed(ctx, st, tr.ID, "")
 		if rErr != nil {
 			return rErr
 		}
@@ -507,98 +795,23 @@ func findRemoteNodeForItem(ctx context.Context, client *aphotos.Client, item sto
 	return nil, nil
 }
 
-func recomputeAndPersistTransfer(ctx context.Context, st *store.Store, transferID string, forceStage store.TransferStage) (store.Transfer, error) {
+func recomputeAndPersistTransfer(ctx context.Context, st *store.Store, transferID string, forceStage store.TransferStage) (store.Transfer, liveCounts, error) {
 	tr, err := st.GetTransfer(ctx, transferID)
 	if err != nil {
-		return store.Transfer{}, err
+		return store.Transfer{}, liveCounts{}, err
 	}
 	items, err := st.ListTransferItems(ctx, transferID)
 	if err != nil {
-		return store.Transfer{}, err
+		return store.Transfer{}, liveCounts{}, err
 	}
 
-	var bytesDone, bytesTotal int64
-	var doneCount, skippedCount, failedCount, unconfirmedCount, cancelledCount, runningOrQueued, albumPending int
-	var firstErr string
-
-	for i := range items {
-		it := &items[i]
-		bytesTotal += it.Size
-		switch it.Status {
-		case store.ItemStatusAlbumPending:
-			albumPending++
-			bytesDone += it.Size
-			if firstErr == "" {
-				firstErr = it.ErrorMessage
-			}
-		case store.ItemStatusConfirmed:
-			doneCount++
-			bytesDone += it.Size
-		case store.ItemStatusSkipped:
-			skippedCount++
-			bytesDone += it.Size
-		case store.ItemStatusFailed:
-			failedCount++
-			if firstErr == "" && it.ErrorMessage != "" {
-				firstErr = it.ErrorMessage
-			}
-		case store.ItemStatusUnconfirmed:
-			unconfirmedCount++
-			if firstErr == "" && it.ErrorMessage != "" {
-				firstErr = it.ErrorMessage
-			}
-		case store.ItemStatusCancelled:
-			cancelledCount++
-		case store.ItemStatusRunning, store.ItemStatusQueued:
-			runningOrQueued++
-			bytesDone += it.BytesDone
-		}
-	}
-
-	tr.BytesDone = bytesDone
-	if bytesTotal > 0 {
-		tr.BytesTotal = bytesTotal
-	}
-	tr.ItemsDone = doneCount
-	tr.ItemsSkipped = skippedCount
-	tr.ItemsFailed = failedCount
-	tr.ItemsUnconfirmed = unconfirmedCount + albumPending
-	tr.ItemsTotal = len(items)
-
-	switch {
-	case forceStage != "":
-		tr.Stage = forceStage
-	case runningOrQueued > 0:
-		if tr.Stage != store.StagePaused {
-			tr.Stage = store.StageRunning
-		}
-	case albumPending > 0:
-		tr.Stage = store.StagePartial
-	case unconfirmedCount > 0:
-		tr.Stage = store.StageUnconfirmed
-	case cancelledCount > 0 && doneCount == 0 && failedCount == 0:
-		tr.Stage = store.StageCancelled
-	case failedCount > 0 && (doneCount > 0 || skippedCount > 0):
-		tr.Stage = store.StagePartial
-	case failedCount > 0:
-		tr.Stage = store.StageFailed
-	default:
-		tr.Stage = store.StageCompleted
-	}
-
-	if firstErr != "" && tr.ErrorMessage == "" {
-		tr.ErrorMessage = aphotos.Redact(firstErr)
-	}
-	now := time.Now().UTC()
-	tr.UpdatedAt = now
-	if store.IsTerminalStage(tr.Stage) && tr.FinishedAt == nil {
-		tr.FinishedAt = &now
-	}
+	counts := countsFromItems(items)
+	applyCounts(&tr, counts, forceStage)
 
 	if err := st.UpdateTransfer(ctx, tr); err != nil {
-		return store.Transfer{}, err
+		return store.Transfer{}, liveCounts{}, err
 	}
-	return tr, nil
+	return tr, counts, nil
 }
 
 func formatErrMsg(err error) string {
