@@ -158,7 +158,8 @@ func (a *App) transfersCard(c *ui.Context, m locales.Messages) {
 		policies := []string{"skip", "rename", "fail"}
 		settingRow(c, m.OptionIfExists(), "", func() {
 			if codeSelect(c, &s.DefaultConflictPolicy, policies, func(code string) string { return conflictLabel(m, code, false) }) {
-				a.updateSettings(gui.SettingsInput{DefaultConflictPolicy: &s.DefaultConflictPolicy})
+				p := s.DefaultConflictPolicy
+				a.updateSettings(gui.SettingsInput{DefaultConflictPolicy: &p})
 			}
 		})
 	})
