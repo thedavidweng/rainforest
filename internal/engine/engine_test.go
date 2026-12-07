@@ -41,7 +41,7 @@ func jsonResponse(status int, body any) *http.Response {
 	}
 }
 
-func newTestClient(t *testing.T, region aphotos.Region, rt http.RoundTripper) *aphotos.Client {
+func newTestClient(t testing.TB, region aphotos.Region, rt http.RoundTripper) *aphotos.Client {
 	t.Helper()
 	rc, err := aphotos.ResolveRegion(region)
 	if err != nil {
@@ -64,7 +64,7 @@ func newTestClient(t *testing.T, region aphotos.Region, rt http.RoundTripper) *a
 	return client
 }
 
-func newTestEngine(t *testing.T, client *aphotos.Client) (*engine.Engine, *store.Store) {
+func newTestEngine(t testing.TB, client *aphotos.Client) (*engine.Engine, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -84,7 +84,7 @@ func newTestEngine(t *testing.T, client *aphotos.Client) (*engine.Engine, *store
 	return eng, st
 }
 
-func writePNGFile(t *testing.T, path string, w, h int) (size int64, md5Hex string) {
+func writePNGFile(t testing.TB, path string, w, h int) (size int64, md5Hex string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -107,7 +107,7 @@ func writePNGFile(t *testing.T, path string, w, h int) (size int64, md5Hex strin
 	return int64(len(data)), hex.EncodeToString(sum[:])
 }
 
-func writeRawFile(t *testing.T, path string, content []byte) int64 {
+func writeRawFile(t testing.TB, path string, content []byte) int64 {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)

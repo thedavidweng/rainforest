@@ -99,7 +99,7 @@ func folderNode(fo fakeFolder) map[string]any {
 	return map[string]any{"id": fo.id, "name": fo.name, "kind": "FOLDER", "status": "AVAILABLE", "parents": []string{fo.parent}}
 }
 
-func (f *fakeDrive) transport(t *testing.T) roundTripFunc {
+func (f *fakeDrive) transport(t testing.TB) roundTripFunc {
 	return func(req *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()

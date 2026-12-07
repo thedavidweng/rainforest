@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -304,30 +303,8 @@ func (e *Engine) StartDownload(ctx context.Context, req DownloadJobRequest) (*st
 }
 
 func (e *Engine) launchDownloadWorkers(transferID string) {
-	runCtx, cancel := context.WithCancel(context.Background())
-	ctrl := newTransferControl(cancel)
-
-	e.activeMu.Lock()
-	if existing, ok := e.active[transferID]; ok && existing == ctrl {
-		existing.setPaused(false)
-		e.activeMu.Unlock()
-		cancel()
-		return
-	}
-	e.active[transferID] = ctrl
-	e.activeMu.Unlock()
-
-	e.bgWG.Go(func() {
-		defer func() {
-			e.activeMu.Lock()
-			if e.active[transferID] == ctrl {
-				delete(e.active, transferID)
-			}
-			e.activeMu.Unlock()
-			close(ctrl.doneCh)
-			cancel()
-		}()
-		e.executeDownloadTransfer(runCtx, transferID, ctrl)
+	e.launchTransfer(transferID, func(ctx context.Context, ctrl *activeTransferControl) {
+		e.executeDownloadTransfer(ctx, transferID, ctrl)
 	})
 }
 
@@ -351,43 +328,29 @@ func (e *Engine) executeDownloadTransfer(ctx context.Context, transferID string,
 	if err != nil {
 		return
 	}
+	e.seedLive(tr, items)
 
-	workerCount := 2
-	if cfg, sErr := st.GetSettings(ctx); sErr == nil && cfg.MaxUploadConcurrency > 0 {
-		workerCount = cfg.MaxUploadConcurrency
-	}
-	if workerCount > len(items) && len(items) > 0 {
-		workerCount = len(items)
-	}
-	if workerCount <= 0 {
-		workerCount = 1
-	}
+	workerCount := resolveWorkerCount(ctx, st, len(items))
 
-	indexCh := make(chan int, len(items))
+	var indexes []int
 	for i := range items {
 		if items[i].Status == store.ItemStatusQueued {
-			indexCh <- i
+			indexes = append(indexes, i)
 		}
 	}
-	close(indexCh)
 
-	var wg sync.WaitGroup
-	for range workerCount {
-		wg.Go(func() {
-			for idx := range indexCh {
-				if wErr := ctrl.waitIfPaused(ctx); wErr != nil {
-					return
-				}
-				e.processSingleDownloadItem(ctx, st, tr, items[idx])
-			}
-		})
-	}
-	wg.Wait()
+	runWorkerPool(ctx, ctrl, workerCount, indexes, func(idx int) bool {
+		item := items[idx]
+		prevStatus, prevBytes := item.Status, item.BytesDone
+		item = e.processSingleDownloadItem(ctx, st, tr, item)
+		e.completeTransferItem(st, transferID, prevStatus, prevBytes, item)
+		return true
+	})
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
-	finalTr, err := recomputeAndPersistTransfer(context.Background(), st, transferID, "")
+	finalTr, err := e.recomputeAndSeed(context.Background(), st, transferID, "")
 	if err == nil {
 		e.emitTransferStage(finalTr)
 	}
@@ -398,14 +361,14 @@ func (e *Engine) processSingleDownloadItem(
 	st *store.Store,
 	tr store.Transfer,
 	item store.TransferItem,
-) {
+) store.TransferItem {
 	client := e.Client()
 	if client == nil {
 		item.Status = store.ItemStatusFailed
 		item.ErrorMessage = ErrOffline.Error()
 		item.UpdatedAt = time.Now().UTC()
 		_ = st.UpdateTransferItem(context.Background(), item)
-		return
+		return item
 	}
 
 	fileName := strings.TrimSpace(item.Name)
@@ -432,19 +395,13 @@ func (e *Engine) processSingleDownloadItem(
 				item.ErrorMessage = ""
 				item.UpdatedAt = time.Now().UTC()
 				_ = st.UpdateTransferItem(context.Background(), item)
-				if curTr, rErr := recomputeAndPersistTransfer(context.Background(), st, tr.ID, ""); rErr == nil {
-					e.emitTransferProgress(curTr, item)
-				}
-				return
+				return item
 			case aphotos.ConflictFail:
 				item.Status = store.ItemStatusFailed
 				item.ErrorMessage = fmt.Sprintf("local file already exists: %s", fileName)
 				item.UpdatedAt = time.Now().UTC()
 				_ = st.UpdateTransferItem(context.Background(), item)
-				if curTr, rErr := recomputeAndPersistTransfer(context.Background(), st, tr.ID, ""); rErr == nil {
-					e.emitTransferProgress(curTr, item)
-				}
-				return
+				return item
 			case aphotos.ConflictRename:
 				fileName = disambiguateLocalFileName(tr.DestLocalDir, fileName)
 				item.Name = fileName
@@ -507,9 +464,7 @@ func (e *Engine) processSingleDownloadItem(
 
 	item.UpdatedAt = time.Now().UTC()
 	_ = st.UpdateTransferItem(context.Background(), item)
-	if curTr, rErr := recomputeAndPersistTransfer(context.Background(), st, tr.ID, ""); rErr == nil {
-		e.emitTransferProgress(curTr, item)
-	}
+	return item
 }
 
 func disambiguateLocalFileName(destDir, fileName string) string {
