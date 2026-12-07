@@ -317,3 +317,207 @@ func TestStoreOpensDatabaseCreatedBeforeFolderColumns(t *testing.T) {
 		t.Errorf("GetBackupRule: %+v, %v", r, err)
 	}
 }
+
+func TestSummarizeTransferItems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Now().UTC()
+	items := []store.TransferItem{
+		{ID: "s1", Name: "a", Size: 100, Status: store.ItemStatusConfirmed, BytesDone: 100, UpdatedAt: now},
+		{ID: "s2", Name: "b", Size: 200, Status: store.ItemStatusSkipped, UpdatedAt: now},
+		{ID: "s3", Name: "c", Size: 300, Status: store.ItemStatusFailed, BytesDone: 150, UpdatedAt: now},
+		{ID: "s4", Name: "d", Size: 400, Status: store.ItemStatusUnconfirmed, BytesDone: 400, UpdatedAt: now},
+		{ID: "s5", Name: "e", Size: 500, Status: store.ItemStatusQueued, UpdatedAt: now},
+	}
+	if _, err := st.CreateTransfer(ctx, store.Transfer{ID: "sum-tr", Kind: store.TransferKindUpload, Stage: store.StageRunning}, items); err != nil {
+		t.Fatalf("CreateTransfer: %v", err)
+	}
+
+	sum, err := st.SummarizeTransferItems(ctx, "sum-tr")
+	if err != nil {
+		t.Fatalf("SummarizeTransferItems: %v", err)
+	}
+	want := store.TransferItemsSummary{ItemsTotal: 5, ItemsDone: 1, ItemsSkipped: 1, ItemsFailed: 1, ItemsUnconfirmed: 1, BytesDone: 650, BytesTotal: 1500}
+	if sum != want {
+		t.Errorf("summary = %+v, want %+v", sum, want)
+	}
+
+	empty, err := st.SummarizeTransferItems(ctx, "no-such-transfer")
+	if err != nil {
+		t.Fatalf("SummarizeTransferItems empty: %v", err)
+	}
+	if empty != (store.TransferItemsSummary{}) {
+		t.Errorf("empty summary = %+v, want zero", empty)
+	}
+}
+
+func TestBulkUpdateTransferItemStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Now().UTC()
+	items := []store.TransferItem{
+		{ID: "b1", Name: "a", Status: store.ItemStatusRunning, BytesDone: 50, UpdatedAt: now},
+		{ID: "b2", Name: "b", Status: store.ItemStatusUnconfirmed, BytesDone: 80, UpdatedAt: now},
+		{ID: "b3", Name: "c", Status: store.ItemStatusConfirmed, BytesDone: 100, UpdatedAt: now},
+	}
+	if _, err := st.CreateTransfer(ctx, store.Transfer{ID: "bulk-tr", Kind: store.TransferKindUpload, Stage: store.StageRunning}, items); err != nil {
+		t.Fatalf("CreateTransfer: %v", err)
+	}
+
+	n, err := st.BulkUpdateTransferItemStatus(ctx, "bulk-tr",
+		[]store.ItemStatus{store.ItemStatusRunning, store.ItemStatusUnconfirmed},
+		store.ItemStatusQueued, "interrupted", false)
+	if err != nil {
+		t.Fatalf("BulkUpdateTransferItemStatus: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("affected = %d, want 2", n)
+	}
+
+	it1, _ := st.GetTransferItem(ctx, "b1")
+	if it1.Status != store.ItemStatusQueued || it1.BytesDone != 50 || it1.ErrorMessage != "interrupted" {
+		t.Errorf("b1 = %+v, want queued/50 bytes preserved/interrupted", it1)
+	}
+	it3, _ := st.GetTransferItem(ctx, "b3")
+	if it3.Status != store.ItemStatusConfirmed || it3.BytesDone != 100 {
+		t.Errorf("b3 = %+v, confirmed item must be untouched", it3)
+	}
+
+	n, err = st.BulkUpdateTransferItemStatus(ctx, "bulk-tr",
+		[]store.ItemStatus{store.ItemStatusQueued}, store.ItemStatusFailed, "boom", true)
+	if err != nil || n != 2 {
+		t.Fatalf("second bulk update: n=%d err=%v, want 2", n, err)
+	}
+	it2, _ := st.GetTransferItem(ctx, "b2")
+	if it2.BytesDone != 0 {
+		t.Errorf("b2 bytes = %d, want 0 when resetBytes=true", it2.BytesDone)
+	}
+
+	n, err = st.BulkUpdateTransferItemStatus(ctx, "bulk-tr", nil, store.ItemStatusQueued, "", false)
+	if err != nil || n != 0 {
+		t.Errorf("empty fromStatuses: n=%d err=%v, want 0 nil", n, err)
+	}
+}
+
+func TestReconciliationNoDuplicates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Now().UTC()
+	items := []store.TransferItem{
+		{ID: "d1", Name: "a", Status: store.ItemStatusRunning, UpdatedAt: now},
+		{ID: "d2", Name: "b", Status: store.ItemStatusUnconfirmed, UpdatedAt: now},
+		{ID: "d3", Name: "c", Status: store.ItemStatusUnconfirmed, UpdatedAt: now},
+	}
+	if _, err := st.CreateTransfer(ctx, store.Transfer{ID: "dup-tr", Kind: store.TransferKindBackup, Stage: store.StageCompleted}, items); err != nil {
+		t.Fatalf("CreateTransfer: %v", err)
+	}
+
+	list, err := st.ListTransfersNeedingReconciliation(ctx)
+	if err != nil {
+		t.Fatalf("ListTransfersNeedingReconciliation: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != "dup-tr" {
+		t.Fatalf("reconciliation list = %+v, want exactly one row for dup-tr", list)
+	}
+}
+
+func benchCreateTransfer(b *testing.B, itemCount int) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(b.TempDir(), "state.db"))
+	if err != nil {
+		b.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		items := make([]store.TransferItem, itemCount)
+		for j := range items {
+			items[j] = store.TransferItem{Name: "file", Size: 1000}
+		}
+		b.StartTimer()
+		if _, err := st.CreateTransfer(ctx, store.Transfer{Kind: store.TransferKindUpload, Stage: store.StageQueued}, items); err != nil {
+			b.Fatalf("CreateTransfer: %v", err)
+		}
+	}
+}
+
+func BenchmarkCreateTransfer100Items(b *testing.B)  { benchCreateTransfer(b, 100) }
+func BenchmarkCreateTransfer1000Items(b *testing.B) { benchCreateTransfer(b, 1000) }
+
+func BenchmarkSummarizeTransferItems(b *testing.B) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(b.TempDir(), "state.db"))
+	if err != nil {
+		b.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	items := make([]store.TransferItem, 1000)
+	for j := range items {
+		items[j] = store.TransferItem{Name: "file", Size: 1000, Status: store.ItemStatusConfirmed}
+	}
+	if _, err := st.CreateTransfer(ctx, store.Transfer{ID: "bench-tr", Kind: store.TransferKindUpload, Stage: store.StageRunning}, items); err != nil {
+		b.Fatalf("CreateTransfer: %v", err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.SummarizeTransferItems(ctx, "bench-tr"); err != nil {
+			b.Fatalf("SummarizeTransferItems: %v", err)
+		}
+	}
+}
+
+func BenchmarkListTransfersNeedingReconciliation(b *testing.B) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(b.TempDir(), "state.db"))
+	if err != nil {
+		b.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	for k := 0; k < 50; k++ {
+		items := make([]store.TransferItem, 100)
+		for j := range items {
+			st := store.ItemStatusConfirmed
+			if j == 0 && k == 0 {
+				st = store.ItemStatusRunning
+			}
+			items[j] = store.TransferItem{Name: "file", Size: 1000, Status: st}
+		}
+		stage := store.StageCompleted
+		if k == 0 {
+			stage = store.StageRunning
+		}
+		if _, err := st.CreateTransfer(ctx, store.Transfer{Kind: store.TransferKindUpload, Stage: stage}, items); err != nil {
+			b.Fatalf("CreateTransfer: %v", err)
+		}
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.ListTransfersNeedingReconciliation(ctx); err != nil {
+			b.Fatalf("ListTransfersNeedingReconciliation: %v", err)
+		}
+	}
+}
