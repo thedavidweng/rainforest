@@ -110,7 +110,7 @@ func (a *App) filesFor(ruleID string) *filesState {
 	}, mergeFileTree)
 }
 
-func mergeFileTree(st *filesState, prev filesData) {
+func mergeFileTree(st *filesState, prev *filesData) {
 	st.value.tree = buildFileTree(st.value.files)
 	st.value.outline, st.value.opened = prev.outline, prev.opened
 	if !st.value.opened {

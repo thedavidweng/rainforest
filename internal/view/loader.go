@@ -27,7 +27,7 @@ func (m asyncMap[T]) stale() {
 	}
 }
 
-func asyncFor[T any](a *App, m asyncMap[T], key string, fetch func(context.Context) (T, error), done func(*asyncEntry[T], T)) *asyncEntry[T] {
+func asyncFor[T any](a *App, m asyncMap[T], key string, fetch func(context.Context) (T, error), done func(*asyncEntry[T], *T)) *asyncEntry[T] {
 	st := m.entry(key)
 	if st.state != loadIdle {
 		return st
@@ -43,7 +43,7 @@ func asyncFor[T any](a *App, m asyncMap[T], key string, fetch func(context.Conte
 			prev := st.value
 			st.state, st.value, st.err = loadDone, v, ""
 			if done != nil {
-				done(st, prev)
+				done(st, &prev)
 			}
 		}
 	})
