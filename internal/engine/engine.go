@@ -424,6 +424,9 @@ func (e *Engine) recomputeAndSeed(ctx context.Context, st *store.Store, transfer
 func (e *Engine) completeTransferItem(st *store.Store, transferID string, prevStatus store.ItemStatus, prevBytes int64, item store.TransferItem) {
 	lv := e.lookupLive(transferID)
 	if lv == nil {
+		if tr, err := e.recomputeAndSeed(context.Background(), st, transferID, ""); err == nil {
+			e.emitTransferProgress(tr, item)
+		}
 		return
 	}
 	lv.mu.Lock()
