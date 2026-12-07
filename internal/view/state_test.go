@@ -335,3 +335,21 @@ func TestAsyncMapStaleResetsNonRunningEntries(t *testing.T) {
 		t.Error("running entry reset")
 	}
 }
+
+func TestMergeFileTreeKeepsOutlineAcrossReload(t *testing.T) {
+	files := []gui.TrackedFileDTO{{RelPath: "2024/a.jpg"}}
+	first := &filesState{value: filesData{files: files}}
+	mergeFileTree(first, filesData{})
+	if !first.value.opened || !first.value.outline.Open.Has("2024") {
+		t.Fatal("first load did not auto-open root dirs")
+	}
+	first.value.outline.Open.Remove("2024")
+	reloaded := &filesState{value: filesData{files: files}}
+	mergeFileTree(reloaded, first.value)
+	if reloaded.value.outline.Open.Has("2024") {
+		t.Error("reload re-expanded a user-collapsed dir")
+	}
+	if !reloaded.value.opened {
+		t.Error("reload reset opened flag")
+	}
+}

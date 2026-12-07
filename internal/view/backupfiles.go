@@ -107,17 +107,20 @@ func (a *App) filesFor(ruleID string) *filesState {
 			return filesData{}, err
 		}
 		return filesData{files: files}, nil
-	}, func(st *filesState) {
-		st.value.tree = buildFileTree(st.value.files)
-		if !st.value.opened {
-			st.value.opened = true
-			for _, key := range st.value.tree.roots {
-				if st.value.tree.nodes[key].dir {
-					st.value.outline.Open.Add(key)
-				}
+	}, mergeFileTree)
+}
+
+func mergeFileTree(st *filesState, prev filesData) {
+	st.value.tree = buildFileTree(st.value.files)
+	st.value.outline, st.value.opened = prev.outline, prev.opened
+	if !st.value.opened {
+		st.value.opened = true
+		for _, key := range st.value.tree.roots {
+			if st.value.tree.nodes[key].dir {
+				st.value.outline.Open.Add(key)
 			}
 		}
-	})
+	}
 }
 
 func (a *App) staleFiles(ruleID string) {
