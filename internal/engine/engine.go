@@ -379,6 +379,12 @@ func (e *Engine) isTerminal(id string) bool {
 	return ok
 }
 
+func (e *Engine) unmarkTerminal(id string) {
+	e.liveMu.Lock()
+	defer e.liveMu.Unlock()
+	delete(e.terminalIDs, id)
+}
+
 func (e *Engine) lookupLive(id string) *transferLive {
 	e.liveMu.Lock()
 	defer e.liveMu.Unlock()
@@ -392,6 +398,7 @@ func (e *Engine) pruneLive(id string) {
 }
 
 func (e *Engine) seedLive(tr store.Transfer, items []store.TransferItem) {
+	e.unmarkTerminal(tr.ID)
 	lv := e.transferLive(tr.ID)
 	lv.mu.Lock()
 	lv.counts = countsFromItems(items)
@@ -417,6 +424,8 @@ func (e *Engine) recomputeAndSeed(ctx context.Context, st *store.Store, transfer
 	lv.mu.Unlock()
 	if store.IsTerminalStage(tr.Stage) {
 		e.pruneLive(transferID)
+	} else {
+		e.unmarkTerminal(transferID)
 	}
 	return tr, nil
 }
@@ -438,10 +447,13 @@ func (e *Engine) completeTransferItem(st *store.Store, transferID string, prevSt
 	lv.counts.addItem(item, 1)
 	tr := lv.base
 	applyCounts(&tr, lv.counts, "")
-	lv.base = tr
 	terminal := store.IsTerminalStage(tr.Stage)
+	err := st.UpdateTransfer(context.Background(), tr)
+	if err == nil {
+		lv.base = tr
+	}
 	lv.mu.Unlock()
-	if err := st.UpdateTransfer(context.Background(), tr); err != nil {
+	if err != nil {
 		return
 	}
 	if terminal {
