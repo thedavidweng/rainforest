@@ -270,7 +270,7 @@
   "selectUploadFolder": "选择要上传的文件夹",
   "selectBackupFolder": "选择要备份的文件夹",
   "selectDownloadFolder": "选择下载目标目录",
-  "quitMessage": "{transfers, plural, =0 {当前没有正在运行的传输。} other {当前有 # 个传输正在运行。}}{backups, plural, =0 {没有开启文件夹备份。} other {已为 # 个文件夹开启备份。}}退出会停止所有传输和备份。",
+  "quitMessage": "{transfers, plural, =0 {当前没有正在运行的传输。} other {当前有 # 个传输正在运行。}}{backups, plural, =0 {没有开启的备份。} other {已开启 # 项备份。}}退出会停止所有传输和备份。",
   "languageTitle": "语言",
   "languageSystem": "跟随系统",
   "menuFile": "文件",

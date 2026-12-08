@@ -270,7 +270,7 @@
   "selectUploadFolder": "Select Folder to Upload",
   "selectBackupFolder": "Select Folder to Back Up",
   "selectDownloadFolder": "Select Download Destination Directory",
-  "quitMessage": "{transfers, plural, =0 {No transfers are running.} one {# transfer is running.} other {# transfers are running.}} {backups, plural, =0 {No folder backups are on.} one {Backup is on for # folder.} other {Backup is on for # folders.}} Quitting stops all transfers and backups.",
+  "quitMessage": "{transfers, plural, =0 {No transfers are running.} one {# transfer is running.} other {# transfers are running.}} {backups, plural, =0 {No backups are on.} one {# backup is on.} other {# backups are on.}} Quitting stops all transfers and backups.",
   "languageTitle": "Language",
   "languageSystem": "Follow System",
   "menuFile": "File",
