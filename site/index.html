@@ -50,17 +50,11 @@
 
   <main id="main">
     <section class="hero" id="top">
-      <div class="sun" aria-hidden="true"></div>
       <canvas class="rain" aria-hidden="true"></canvas>
       <div class="canopy" data-canopy="hero" aria-hidden="true"></div>
       <div class="hero-copy">
-        <p class="kicker enter" style="--i:0">
-          <span data-i18n="hero.kicker">Unofficial desktop client for Amazon Photos</span>
-          <span class="kicker-sep" aria-hidden="true"></span>
-          <span class="mono" data-version>v0.1.0</span>
-        </p>
         <h1 class="enter" style="--i:1" data-i18n-html="hero.title">A <em>quiet</em> way to keep your photos in the cloud.</h1>
-        <p class="lede enter" style="--i:2" data-i18n="hero.lede">Upload once, back up folders one way, watch the queue, restore verified originals. A small native app — not another gallery.</p>
+        <p class="lede enter" style="--i:2" data-i18n="hero.lede">An unofficial desktop client for Amazon Photos. Upload once, back up folders one way, watch the queue, restore verified originals. A small native app — not another gallery.</p>
         <div class="cta enter" style="--i:3">
           <a class="button primary" data-download href="https://github.com/thedavidweng/rainforest/releases/latest">
             <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg>
@@ -68,7 +62,7 @@
           </a>
           <a class="button ghost" href="https://github.com/thedavidweng/rainforest" data-i18n="hero.source">View source</a>
         </div>
-        <p class="cta-note enter" style="--i:4" data-download-note data-i18n="dl.note">macOS · Windows · Linux — free and open source</p>
+        <p class="cta-note enter" style="--i:4"><span class="mono" data-version>v0.1.0</span> · <span data-download-note data-i18n="dl.note">macOS · Windows · Linux — free and open source</span></p>
       </div>
       <figure class="shot enter" style="--i:5">
         <div class="shot-window">
@@ -100,8 +94,7 @@
 
     <section class="section" id="features">
       <header class="section-head reveal">
-        <p class="eyebrow" data-i18n="features.eyebrow">Four things</p>
-        <h2 data-i18n-html="features.title">It does four things, <em>carefully.</em></h2>
+        <h2 data-i18n-html="features.title">What Rainforest does</h2>
         <p class="section-lede" data-i18n="features.lede">No timeline, no albums to manage, no AI search. Just getting files safely up — and back down when you ask.</p>
       </header>
       <ol class="pillars">
@@ -130,8 +123,7 @@
 
     <section class="section split" id="one-way">
       <header class="section-head reveal">
-        <p class="eyebrow" data-i18n="oneway.eyebrow">One-way backup</p>
-        <h2 data-i18n-html="oneway.title">Water only flows <em>one way.</em></h2>
+        <h2 data-i18n-html="oneway.title">Backup only goes one way</h2>
         <p class="section-lede" data-i18n="oneway.lede">New photos travel up. Deleting something on your computer never deletes it from the cloud. Try it.</p>
       </header>
       <div class="demo oneway reveal" data-oneway>
@@ -154,7 +146,6 @@
 
     <section class="section split reverse" id="queue">
       <header class="section-head reveal">
-        <p class="eyebrow" data-i18n="queue.eyebrow">Transfer queue</p>
         <h2 data-i18n-html="queue.title">Interrupted? It <em>checks</em> before it re-sends.</h2>
         <p class="section-lede" data-i18n="queue.lede">If the app quits mid-upload, nothing is blindly sent twice. On the next launch Rainforest compares what reached the cloud by name and MD5, confirms it, and retries only what didn’t make it.</p>
       </header>
@@ -169,8 +160,7 @@
 
     <section class="section" id="details">
       <header class="section-head reveal">
-        <p class="eyebrow" data-i18n="details.eyebrow">Small things</p>
-        <h2 data-i18n-html="details.title">Made of <em>small</em> decisions.</h2>
+        <h2 data-i18n-html="details.title">Details</h2>
       </header>
       <ul class="details">
         <li class="reveal" style="--i:0"><h3 data-i18n="d1.t">External drives are respected</h3><p data-i18n="d1.b">Unplug a backup source and the rule pauses as “source unavailable” instead of treating your library as deleted.</p></li>
@@ -190,7 +180,7 @@
           <path class="mark-vein" pathLength="1" d="M13 51 45 19"/>
           <path class="mark-head" pathLength="1" d="M33 19h12v12"/>
         </svg>
-        <h2 data-i18n-html="close.title">Let it <em>rain</em> upward.</h2>
+        <h2 data-i18n-html="close.title">Download Rainforest</h2>
         <p class="section-lede" data-i18n="close.lede">Free, open source under AGPL-3.0, and small enough to forget it’s running.</p>
         <div class="cta">
           <a class="button primary" data-download href="https://github.com/thedavidweng/rainforest/releases/latest">
