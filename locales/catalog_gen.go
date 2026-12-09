@@ -1832,11 +1832,11 @@ func (msgs Messages) RestoreEmptyBody() string {
 	return Catalog.Format(msgs.locale, "restoreEmptyBody", nil)
 }
 
-// RestoreIdsPlaceholder says "Paste node IDs, separated by commas or spaces"
+// RestoreIdsPlaceholder says "Paste Amazon Photos file IDs, separated by commas or spaces"
 // in the language the app shows.
 func RestoreIdsPlaceholder() string { return In(i18n.Locale()).RestoreIdsPlaceholder() }
 
-// RestoreIdsPlaceholder says "Paste node IDs, separated by commas or spaces"
+// RestoreIdsPlaceholder says "Paste Amazon Photos file IDs, separated by commas or spaces"
 // in the language of msgs.
 func (msgs Messages) RestoreIdsPlaceholder() string {
 	return Catalog.Format(msgs.locale, "restoreIdsPlaceholder", nil)
@@ -2220,16 +2220,6 @@ func SettingsDiagnosticsRunning() string { return In(i18n.Locale()).SettingsDiag
 // in the language of msgs.
 func (msgs Messages) SettingsDiagnosticsRunning() string {
 	return Catalog.Format(msgs.locale, "settingsDiagnosticsRunning", nil)
-}
-
-// SettingsLevel says "Level {grade, number}"
-// in the language the app shows.
-func SettingsLevel(grade int) string { return In(i18n.Locale()).SettingsLevel(grade) }
-
-// SettingsLevel says "Level {grade, number}"
-// in the language of msgs.
-func (msgs Messages) SettingsLevel(grade int) string {
-	return Catalog.Format(msgs.locale, "settingsLevel", map[string]any{"grade": grade})
 }
 
 // SettingsAboutDisclaimer says "Rainforest is an independent, unofficial app and isn't affiliated with or endorsed by Amazon.com, Inc."

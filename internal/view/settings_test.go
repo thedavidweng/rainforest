@@ -131,7 +131,6 @@ func TestSettingsDiagnosticsRendersResults(t *testing.T) {
 		t.Fatalf("no report: %+v err=%q", report, h.app.settingsUI.diagErr)
 	}
 	h.wantText(checkTitle(report.Checks[0].Name))
-	h.wantText(locales.SettingsLevel(report.Checks[0].Grade))
 }
 
 func TestSettingsRendersInChinese(t *testing.T) {

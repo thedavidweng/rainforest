@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Linux packaging uses the checksummed appimagetool 1.9.1 release instead of a changing continuous build.
+- The quit confirmation no longer mentions buttons it doesn't have; it says how many transfers are running and how many folders have backup on. Diagnostics rows no longer show an internal level number, and the Restore by ID box asks for Amazon Photos file IDs.
 
 ## [0.1.1] - 2026-10-17
 

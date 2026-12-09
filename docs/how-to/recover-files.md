@@ -17,7 +17,7 @@ Rainforest supports three recovery sources:
 
 - **Confirmed Local Transfer History**: Select individual files that Rainforest previously uploaded or backed up from this machine (includes stored `remoteNodeId`, `size`, and `md5`).
 - **Remote Folders or Albums**: Select a listed cloud folder or album (`VISUAL_COLLECTION`), or click **Browse folders…** to choose any folder in Amazon Photos, to recover all file nodes inside that container.
-- **Explicit Remote Node IDs**: Paste one or more Amazon Photos node IDs directly.
+- **Explicit Remote Node IDs**: Paste one or more Amazon Photos file IDs (node IDs) directly.
 
 Click **Download N items**. Progress appears on the **Activity** page.
 

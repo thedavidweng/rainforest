@@ -235,7 +235,6 @@ func (a *App) doctorResults(c *ui.Context, m locales.Messages, report *gui.Docto
 						ui.Text(c, check.Hint).FontSize(12).TextColor(t.Warning)
 					}
 				})
-				ui.Text(c, m.SettingsLevel(check.Grade)).FontSize(12).TextColor(t.TextMuted).FontFeatures("tnum")
 			})
 		}
 	})
