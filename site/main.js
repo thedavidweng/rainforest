@@ -740,7 +740,12 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
 langListeners.push(() => {
   const locale = lang === "zh" ? "zh-Hans" : "en";
   const src = `preview/?lang=${locale}&theme=${demoTheme}`;
-  if (preview.hasAttribute("src") && preview.getAttribute("src") !== src) preview.src = src;
+  if (preview.hasAttribute("src") && preview.getAttribute("src") !== src) {
+    previewReady = false;
+    preview.inert = true;
+    previewStart.hidden = false;
+    preview.src = src;
+  }
   preview.title = lang === "zh" ? "Rainforest 交互预览" : "Interactive Rainforest preview";
 
   const navBtn = document.querySelector("[data-nav-theme-toggle]");
@@ -755,32 +760,84 @@ langListeners.push(() => {
 setDemoTheme(demoTheme);
 
 const previewStart = document.querySelector("[data-preview-start]");
-function loadPreview() {
-  if (preview.hasAttribute("src")) return;
-  preview.src = `preview/?lang=${lang === "zh" ? "zh-Hans" : "en"}&theme=${demoTheme}`;
+let previewReady = false;
+let revealWhenReady = false;
+
+function previewRendered() {
+  try {
+    return Boolean(preview.contentDocument?.querySelector("#mygo canvas"));
+  } catch {
+    return false;
+  }
+}
+
+// The poster stays on top until the app has drawn, so the frame never shows
+// the preview's "Loading Rainforest…" placeholder.
+function revealPreview() {
+  if (!previewReady || previewStart.hidden) return;
+  if (previewStart.matches(":focus")) {
+    previewStart.addEventListener("blur", revealPreview, { once: true });
+    return;
+  }
   preview.hidden = false;
+  preview.inert = false;
   previewStart.hidden = true;
 }
-previewStart.addEventListener("click", () => {
-  loadPreview();
-  preview.focus();
-});
-// Load quietly once the visitor interacts toward the demo. Only user input
-// arms this; programmatic scrolls (e.g. Lighthouse's screenshot pass) do not,
-// so the heavy iframe stays out of the measurement window.
-const armPreview = () => {
-  for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-    removeEventListener(type, armPreview);
-  }
-  new IntersectionObserver((entries, observer) => {
-    if (!entries[0].isIntersecting) return;
+
+function watchPreview() {
+  let doc;
+  try { doc = preview.contentDocument; } catch { return; }
+  if (!doc?.documentElement) return;
+  previewReady = false;
+  const check = () => {
+    if (!previewRendered()) return;
     observer.disconnect();
-    if (!previewStart.matches(":focus")) loadPreview();
-  }, { rootMargin: "600px 0px" }).observe(previewWindow);
-};
-for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-  addEventListener(type, armPreview, { once: true, passive: true });
+    previewReady = true;
+    if (revealWhenReady) revealPreview();
+  };
+  const observer = new MutationObserver(check);
+  observer.observe(doc.documentElement, { childList: true, subtree: true });
+  check();
 }
+
+function mountPreview() {
+  if (preview.hasAttribute("src")) return;
+  preview.inert = true;
+  preview.hidden = false;
+  preview.src = `preview/?lang=${lang === "zh" ? "zh-Hans" : "en"}&theme=${demoTheme}`;
+}
+
+preview.addEventListener("load", watchPreview);
+
+previewStart.addEventListener("click", () => {
+  revealWhenReady = true;
+  mountPreview();
+  if (previewReady) {
+    previewStart.hidden = true;
+    preview.hidden = false;
+    preview.inert = false;
+    preview.focus();
+  }
+});
+
+// Warm the WebAssembly preview up once the page has loaded and the browser is
+// idle, so it is already running by the time the visitor scrolls to it. The
+// poster covers it until it has drawn and the visitor heads toward it.
+function warmPreview() {
+  const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 200));
+  idle(() => mountPreview(), { timeout: 2000 });
+}
+if (document.readyState === "complete") warmPreview();
+else addEventListener("load", warmPreview, { once: true });
+
+const revealObserver = new IntersectionObserver((entries) => {
+  if (!entries[0].isIntersecting) return;
+  revealObserver.disconnect();
+  revealWhenReady = true;
+  mountPreview();
+  revealPreview();
+}, { rootMargin: "200px 0px" });
+revealObserver.observe(previewWindow);
 
 ambient();
 oneWay(document.querySelector("[data-oneway]"));
