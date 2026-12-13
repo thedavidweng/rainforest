@@ -762,12 +762,13 @@ setDemoTheme(demoTheme);
 const previewStart = document.querySelector("[data-preview-start]");
 let previewReady = false;
 let revealWhenReady = false;
+let activated = false;
 
-function previewRendered() {
+function previewDoc() {
   try {
-    return Boolean(preview.contentDocument?.querySelector("#mygo canvas"));
+    return preview.contentDocument;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -775,28 +776,39 @@ function previewRendered() {
 // the preview's "Loading Rainforest…" placeholder.
 function revealPreview() {
   if (!previewReady || previewStart.hidden) return;
-  if (previewStart.matches(":focus")) {
+  if (!activated && previewStart.matches(":focus")) {
     previewStart.addEventListener("blur", revealPreview, { once: true });
     return;
   }
+  const moveFocus = activated && previewStart.matches(":focus");
+  preview.hidden = false;
+  preview.inert = false;
+  previewStart.hidden = true;
+  if (moveFocus) preview.focus();
+}
+
+function showPreviewError() {
   preview.hidden = false;
   preview.inert = false;
   previewStart.hidden = true;
 }
 
 function watchPreview() {
-  let doc;
-  try { doc = preview.contentDocument; } catch { return; }
+  const doc = previewDoc();
   if (!doc?.documentElement) return;
   previewReady = false;
   const check = () => {
-    if (!previewRendered()) return;
-    observer.disconnect();
-    previewReady = true;
-    if (revealWhenReady) revealPreview();
+    if (doc.querySelector("#mygo canvas")) {
+      observer.disconnect();
+      previewReady = true;
+      if (revealWhenReady) revealPreview();
+    } else if (/failed|失败/.test(doc.getElementById("status")?.textContent || "")) {
+      observer.disconnect();
+      showPreviewError();
+    }
   };
   const observer = new MutationObserver(check);
-  observer.observe(doc.documentElement, { childList: true, subtree: true });
+  observer.observe(doc.documentElement, { childList: true, characterData: true, subtree: true });
   check();
 }
 
@@ -811,19 +823,16 @@ preview.addEventListener("load", watchPreview);
 
 previewStart.addEventListener("click", () => {
   revealWhenReady = true;
+  activated = true;
   mountPreview();
-  if (previewReady) {
-    previewStart.hidden = true;
-    preview.hidden = false;
-    preview.inert = false;
-    preview.focus();
-  }
+  if (previewReady) revealPreview();
 });
 
 // Warm the WebAssembly preview up once the page has loaded and the browser is
 // idle, so it is already running by the time the visitor scrolls to it. The
 // poster covers it until it has drawn and the visitor heads toward it.
 function warmPreview() {
+  if (navigator.connection?.saveData) return;
   const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 200));
   idle(() => mountPreview(), { timeout: 2000 });
 }
