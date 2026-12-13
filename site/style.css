@@ -455,9 +455,10 @@ html[data-demo-theme="light"] .shot-theme-btn[aria-pressed="true"] {
   transition: background-color 200ms ease;
 }
 .preview-start {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   display: grid;
-  width: 100%;
-  height: 100%;
   place-items: end center;
   background: #0e0e0e url("preview/images/en-dark.webp") center / cover no-repeat;
 }
@@ -473,8 +474,10 @@ html[lang="zh-CN"][data-demo-theme="light"] .preview-start { background-image: u
   font-size: 13px;
   font-weight: 600;
 }
-.preview-start:focus-visible span { outline: 3px solid #0a0c0b; outline-offset: -3px; }
+.preview-start span { opacity: 0; transition: opacity 160ms ease; }
+.preview-start:focus-visible span { opacity: 1; outline: 3px solid #0a0c0b; outline-offset: -3px; }
 .preview-start[hidden], .preview-window iframe[hidden] { display: none; }
+.preview-window iframe { position: absolute; top: 0; left: 0; }
 html[data-demo-theme="light"] .preview-window {
   background: #f8f9fa;
 }
