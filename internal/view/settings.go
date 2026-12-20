@@ -17,6 +17,8 @@ const (
 	maxMetaChecks = 16
 )
 
+var languageTags = []string{"en", "zh-Hans", ""}
+
 type settingsState struct {
 	signOutAsk  bool
 	diagWrite   bool
@@ -311,7 +313,7 @@ func checkTitle(name string) string {
 }
 
 func (a *App) languageControl(c *ui.Context, m locales.Messages) {
-	tags := []string{"en", "zh-Hans", ""}
+	tags := languageTags
 	labels := []string{"English", "简体中文", m.LanguageSystem()}
 	current := m.LanguageSystem()
 	for i, tag := range tags {
