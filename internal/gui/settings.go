@@ -65,12 +65,9 @@ func (s *Settings) Update(ctx context.Context, in SettingsInput) (*SettingsDTO, 
 	if err != nil {
 		return nil, err
 	}
-	cfg, ok := s.state.settingsSnapshot()
-	if !ok {
-		cfg, err = st.GetSettings(ctx)
-		if err != nil {
-			return nil, toError(err)
-		}
+	cfg, err := st.GetSettings(ctx)
+	if err != nil {
+		return nil, toError(err)
 	}
 
 	regionChanged := false
