@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -50,12 +52,15 @@ func main() {
 }
 
 type desktopShell struct {
-	svc        *gui.Services
-	win        *mygo.Window
-	app        atomic.Pointer[view.App]
-	tray       *mygo.Tray
-	quitting   atomic.Bool
-	confirming atomic.Bool
+	svc           *gui.Services
+	win           *mygo.Window
+	app           atomic.Pointer[view.App]
+	tray          *mygo.Tray
+	quitting      atomic.Bool
+	confirming    atomic.Bool
+	trayMu        sync.Mutex
+	trayRows      []gui.TrayRow
+	trayRebuiltAt time.Time
 }
 
 func resolveDesktopDataDir(primary string) (string, error) {
@@ -182,8 +187,10 @@ func (d *desktopShell) handleEvent(name string, data any) {
 		app.HandleEvent(name, data)
 	}
 	switch name {
-	case gui.EventTransferStage, gui.EventTransferProgress:
-		d.rebuildTrayMenu()
+	case gui.EventTransferStage:
+		d.refreshTrayMenu(true)
+	case gui.EventTransferProgress:
+		d.refreshTrayMenu(false)
 	case gui.EventNotification:
 		if v, ok := data.(gui.NotificationEvent); ok {
 			if d.notificationsEnabled() {
@@ -198,11 +205,56 @@ func (d *desktopShell) handleEvent(name string, data any) {
 	}
 }
 
+const trayProgressRebuildInterval = 250 * time.Millisecond
+
+func trayMenuLabelsEqual(left, right []gui.TrayRow) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i].Label != right[i].Label {
+			return false
+		}
+	}
+	return true
+}
+
+func skipTrayProgressRebuild(current, previous []gui.TrayRow, lastRebuild, now time.Time) bool {
+	return trayMenuLabelsEqual(current, previous) || now.Sub(lastRebuild) < trayProgressRebuildInterval
+}
+
+func (d *desktopShell) reserveTrayRebuild(rows []gui.TrayRow, now time.Time, immediate bool) bool {
+	d.trayMu.Lock()
+	defer d.trayMu.Unlock()
+	if !immediate && skipTrayProgressRebuild(rows, d.trayRows, d.trayRebuiltAt, now) {
+		return false
+	}
+	d.trayRows = append(d.trayRows[:0], rows...)
+	d.trayRebuiltAt = now
+	return true
+}
+
+func (d *desktopShell) refreshTrayMenu(immediate bool) {
+	if d.tray == nil {
+		return
+	}
+	rows := d.svc.TrayTracker().Menu()
+	if !d.reserveTrayRebuild(rows, time.Now(), immediate) {
+		return
+	}
+	d.rebuildTrayMenuRows(rows)
+}
+
 func (d *desktopShell) rebuildTrayMenu() {
 	if d.tray == nil {
 		return
 	}
 	rows := d.svc.TrayTracker().Menu()
+	d.reserveTrayRebuild(rows, time.Now(), true)
+	d.rebuildTrayMenuRows(rows)
+}
+
+func (d *desktopShell) rebuildTrayMenuRows(rows []gui.TrayRow) {
 	items := make([]*mygo.MenuItem, 0, len(rows))
 	for _, row := range rows {
 		switch row.Action {
@@ -232,20 +284,28 @@ func (d *desktopShell) rebuildTrayMenu() {
 	d.tray.SetMenu(mygo.NewMenu(items))
 }
 
-func (d *desktopShell) closeToTrayEnabled() bool {
+type settingsSnapshot struct {
+	closeToTray          bool
+	notificationsEnabled bool
+}
+
+func (d *desktopShell) settingsSnapshot() settingsSnapshot {
+	snapshot := settingsSnapshot{closeToTray: true, notificationsEnabled: true}
 	cfg, err := d.svc.Settings.Get(context.Background())
 	if err != nil || cfg == nil {
-		return true
+		return snapshot
 	}
-	return cfg.CloseToTray
+	snapshot.closeToTray = cfg.CloseToTray
+	snapshot.notificationsEnabled = cfg.NotificationsEnabled
+	return snapshot
+}
+
+func (d *desktopShell) closeToTrayEnabled() bool {
+	return d.settingsSnapshot().closeToTray
 }
 
 func (d *desktopShell) notificationsEnabled() bool {
-	cfg, err := d.svc.Settings.Get(context.Background())
-	if err != nil || cfg == nil {
-		return true
-	}
-	return cfg.NotificationsEnabled
+	return d.settingsSnapshot().notificationsEnabled
 }
 
 func (d *desktopShell) activeTransferCount() int {

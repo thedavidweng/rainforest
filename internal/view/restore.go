@@ -2,7 +2,6 @@ package view
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -19,28 +18,7 @@ const (
 	restoreListHeight = 360
 )
 
-type restoreChoice struct {
-	label string
-	id    string
-	album bool
-}
-
-type restoreState struct {
-	mode        int
-	selected    map[string]*bool
-	list        ui.ListState
-	container   string
-	folderID    string
-	ids         string
-	dest        string
-	conflict    string
-	starting    bool
-	itemsSrc    *gui.RecoverySourcesDTO
-	itemsCache  []gui.TransferItemDTO
-	choiceSrc   *gui.RecoverySourcesDTO
-	choiceLang  locales.Messages
-	choiceCache []restoreChoice
-}
+var restoreConflictPolicies = []string{"skip", "rename", "fail"}
 
 func (a *App) restorePage(c *ui.Context, r *ui.Route) {
 	m := tr(c)
@@ -117,46 +95,6 @@ func (a *App) restoreModes(c *ui.Context, m locales.Messages) {
 	})
 }
 
-func (a *App) restoreItems() []gui.TransferItemDTO {
-	rec := a.recovery
-	if rec == nil {
-		return nil
-	}
-	rs := &a.restore
-	if rs.itemsSrc == rec {
-		return rs.itemsCache
-	}
-	var out []gui.TransferItemDTO
-	for i := range rec.ConfirmedItems {
-		if rec.ConfirmedItems[i].RemoteNodeID != "" {
-			out = append(out, rec.ConfirmedItems[i])
-		}
-	}
-	rs.itemsSrc, rs.itemsCache = rec, out
-	return out
-}
-
-func (a *App) restoreFlag(id string) *bool {
-	rs := &a.restore
-	if rs.selected == nil {
-		rs.selected = map[string]*bool{}
-	}
-	if rs.selected[id] == nil {
-		rs.selected[id] = new(bool)
-	}
-	return rs.selected[id]
-}
-
-func (a *App) restoreSelection(items []gui.TransferItemDTO) (picked []gui.TransferItemDTO, size int64) {
-	for i := range items {
-		if f := a.restore.selected[items[i].ID]; f != nil && *f {
-			picked = append(picked, items[i])
-			size += items[i].Size
-		}
-	}
-	return picked, size
-}
-
 const (
 	checkOff = iota
 	checkOn
@@ -194,8 +132,8 @@ func (a *App) restoreUploadedCard(c *ui.Context, m locales.Messages) {
 			emptyState(c, iconCloudArrowDown, m.RestoreEmptyTitle(), m.RestoreEmptyBody(), "", nil)
 			return
 		}
-		picked, size := a.restoreSelection(items)
-		a.restoreSelectAll(c, m, items, len(picked), size)
+		count, size := a.restoreSelectionSummary(items)
+		a.restoreSelectAll(c, m, items, count, size)
 		ui.Box(c).Height(1).Background(t.Border).Margin(0, -20)
 		rs.list.Key = func(i int) any { return items[i].ID }
 		ui.List(c, &rs.list, len(items), func(i int) {
@@ -224,6 +162,7 @@ func (a *App) restoreSelectAll(c *ui.Context, m locales.Messages, items []gui.Tr
 			for i := range items {
 				*a.restoreFlag(items[i].ID) = all
 			}
+			a.restore.selectionRevision++
 		}
 		ui.Box(c).Grow(1)
 		if count > 0 {
@@ -257,43 +196,17 @@ func (a *App) restoreRow(c *ui.Context, it gui.TransferItemDTO) {
 		ui.Text(c, formatBytes(it.Size)).FontSize(12).TextColor(t.TextMuted).FontFeatures("tnum").MinWidth(64).TextAlign(ui.End)
 		ui.Text(c, relativeTime(c, it.UpdatedAt)).FontSize(12).TextColor(t.TextMuted).MinWidth(88).TextAlign(ui.End).SingleLine()
 	})
-}
-
-func (a *App) restoreChoices(m locales.Messages) []restoreChoice {
-	rec := a.recovery
-	if rec == nil {
-		return nil
+	if row.Changed() {
+		a.restore.selectionRevision++
 	}
-	rs := &a.restore
-	if rs.choiceSrc == rec && rs.choiceLang == m {
-		return rs.choiceCache
-	}
-	seen := map[string]int{}
-	var out []restoreChoice
-	add := func(label, id string, album bool) {
-		seen[label]++
-		if n := seen[label]; n > 1 {
-			label = label + " (" + strconv.Itoa(n) + ")"
-		}
-		out = append(out, restoreChoice{label: label, id: id, album: album})
-	}
-	for _, al := range rec.Albums {
-		add(m.RestoreAlbumOption(al.Name), al.ID, true)
-	}
-	for _, f := range rec.Folders {
-		add(m.RestoreFolderOption(f.Name), f.ID, false)
-	}
-	rs.choiceSrc, rs.choiceLang, rs.choiceCache = rec, m, out
-	return out
 }
 
 func (a *App) restoreContainerCard(c *ui.Context, m locales.Messages, choices []restoreChoice) {
 	t := c.Theme()
 	rs := &a.restore
 	current := ""
-	labels := make([]string, len(choices))
+	labels := rs.choiceLabels
 	for i := range choices {
-		labels[i] = choices[i].label
 		if choices[i].id == rs.container {
 			current = choices[i].label
 		}
@@ -346,24 +259,12 @@ func (a *App) restoreBrowseRow(c *ui.Context, m locales.Messages) {
 	})
 }
 
-func parseNodeIDs(s string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, id := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t' || r == '\r' }) {
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
 func (a *App) restoreIDsCard(c *ui.Context, m locales.Messages) {
 	t := c.Theme()
 	rs := &a.restore
 	card(c, func() {
 		outlined(c, ui.TextArea(c, &rs.ids)).Font("monospace").Placeholder(m.RestoreIdsPlaceholder()).Lines(4, 8).Label(m.RestoreSourceById())
-		if n := len(parseNodeIDs(rs.ids)); n > 0 {
+		if n := len(a.restoreNodeIDs()); n > 0 {
 			ui.Text(c, m.RestoreIdCount(n)).FontSize(12).TextColor(t.TextMuted).FontFeatures("tnum")
 		}
 	})
@@ -382,7 +283,7 @@ func (a *App) restoreDestination(c *ui.Context, m locales.Messages) {
 				})
 			})
 			ui.Field(c, m.OptionIfExists(), func() {
-				codeSelect(c, &rs.conflict, []string{"skip", "rename", "fail"}, func(code string) string {
+				codeSelect(c, &rs.conflict, restoreConflictPolicies, func(code string) string {
 					return conflictLabel(m, code, true)
 				})
 			})
@@ -412,7 +313,7 @@ func (a *App) restoreRequest(choices []restoreChoice) (in gui.DownloadInput, ok 
 			}
 		}
 	default:
-		in.NodeIDs = parseNodeIDs(rs.ids)
+		in.NodeIDs = a.restoreNodeIDs()
 		ok = len(in.NodeIDs) > 0
 	}
 	return in, ok && in.DestDir != ""
@@ -421,30 +322,39 @@ func (a *App) restoreRequest(choices []restoreChoice) (in gui.DownloadInput, ok 
 func (a *App) restoreFooter(c *ui.Context, m locales.Messages, choices []restoreChoice) {
 	t := c.Theme()
 	rs := &a.restore
-	in, ok := a.restoreRequest(choices)
+	ok := strings.TrimSpace(rs.dest) != ""
 	label := m.RestoreDownload()
 	switch rs.mode {
 	case restoreUploaded:
-		if n := len(in.Items); n > 0 {
-			label = m.RestoreDownloadItems(n)
+		count, _ := a.restoreSelectionSummary(a.restoreItems())
+		ok = ok && count > 0
+		if count > 0 {
+			label = m.RestoreDownloadItems(count)
 		}
 	case restoreContainer:
-		if rs.folderID != "" {
-			label = m.RestoreDownloadFolder()
-		}
+		containerOK := rs.folderID != ""
 		for _, ch := range choices {
 			if rs.folderID == "" && ch.id == rs.container {
+				containerOK = true
 				label = m.RestoreDownloadFolder()
 				if ch.album {
 					label = m.RestoreDownloadAlbum()
 				}
 			}
 		}
+		ok = ok && containerOK
+		if rs.folderID != "" {
+			label = m.RestoreDownloadFolder()
+		}
+	default:
+		ok = ok && len(a.restoreNodeIDs()) > 0
 	}
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, m.RestoreVerifyNote()).FontSize(12).TextColor(t.TextMuted).Grow(1)
 		if primaryButton(c, nil, label, a.preview || !ok || rs.starting).Clicked() {
-			a.startDownload(in)
+			if in, valid := a.restoreRequest(choices); valid {
+				a.startDownload(in)
+			}
 		}
 	})
 }
@@ -476,6 +386,7 @@ func (a *App) startDownload(in gui.DownloadInput) {
 			}
 			a.upsertTransfer(*t)
 			a.restore.selected = nil
+			a.restore.selectionRevision++
 			a.restore.ids = ""
 			a.toastAction(locales.ToastDownloadStarted(), locales.CommonView(), func() { a.router.Push("/activity") })
 		}

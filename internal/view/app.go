@@ -365,7 +365,13 @@ func (a *App) upsertTransfer(t gui.TransferDTO) {
 			return
 		}
 	}
-	*target = append([]gui.TransferDTO{t}, *target...)
+	if len(*target) == 0 {
+		*target = append(*target, t)
+		return
+	}
+	*target = append(*target, gui.TransferDTO{})
+	copy((*target)[1:], (*target)[:len(*target)-1])
+	(*target)[0] = t
 }
 
 func removeTransfer(list []gui.TransferDTO, id string) []gui.TransferDTO {

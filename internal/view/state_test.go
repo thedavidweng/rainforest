@@ -291,12 +291,76 @@ func TestRestoreItemsAndChoicesAreCached(t *testing.T) {
 	if again := h.app.restoreChoices(m); &again[0] != &choices[0] {
 		t.Error("restoreChoices reallocates per call")
 	}
+	labels := h.app.restore.choiceLabels
+	if len(labels) != len(choices) {
+		t.Fatalf("choiceLabels = %#v", labels)
+	}
+	h.app.restoreChoices(m)
+	if &h.app.restore.choiceLabels[0] != &labels[0] {
+		t.Error("choiceLabels reallocates per call")
+	}
 	if other := h.app.restoreChoices(locales.In("zh-Hans")); &other[0] == &choices[0] {
 		t.Error("restoreChoices cache ignores locale")
 	}
 	h.app.recovery = &gui.RecoverySourcesDTO{}
 	if items := h.app.restoreItems(); len(items) != 0 {
 		t.Error("restoreItems cache ignores new recovery source")
+	}
+}
+
+func TestRestoreNodeIDsCacheFollowsInput(t *testing.T) {
+	a := &App{}
+	a.restore.ids = "node-1, node-2\nnode-2"
+	first := a.restoreNodeIDs()
+	if len(first) != 2 || first[0] != "node-1" || first[1] != "node-2" {
+		t.Fatalf("ids = %#v", first)
+	}
+	second := a.restoreNodeIDs()
+	if &first[0] != &second[0] {
+		t.Error("restoreNodeIDs reparses unchanged input")
+	}
+	a.restore.ids = "node-3"
+	if got := a.restoreNodeIDs(); len(got) != 1 || got[0] != "node-3" {
+		t.Fatalf("updated ids = %#v", got)
+	}
+}
+
+func TestFrameCachesAvoidPerFrameAllocation(t *testing.T) {
+	a := &App{}
+	a.restore.ids = "node-1, node-2"
+	a.restoreNodeIDs()
+	if allocs := testing.AllocsPerRun(100, func() { _ = a.restoreNodeIDs() }); allocs != 0 {
+		t.Errorf("restoreNodeIDs allocs = %v", allocs)
+	}
+
+	items := benchItems(64)
+	a.restore.selected = map[string]*bool{}
+	for i := range items {
+		v := i%2 == 0
+		a.restore.selected[items[i].ID] = &v
+	}
+	a.restoreSelectionSummary(items)
+	if allocs := testing.AllocsPerRun(100, func() { _, _ = a.restoreSelectionSummary(items) }); allocs != 0 {
+		t.Errorf("restoreSelectionSummary allocs = %v", allocs)
+	}
+
+	active := []gui.TransferDTO{{ID: "a1"}, {ID: "a2"}}
+	history := []gui.TransferDTO{{ID: "h1"}, {ID: "h2"}, {ID: "h3"}}
+	recent, count := recentActivityItems(active, history)
+	if count != recentTransfers || recent[0].ID != "a1" || recent[2].ID != "h1" || recent[3].ID != "h2" {
+		t.Fatalf("recent = %#v count %d", recent, count)
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _, _ = recentActivityItems(active, history) }); allocs != 0 {
+		t.Errorf("recentActivityItems allocs = %v", allocs)
+	}
+
+	base := make([]gui.TransferDTO, 0, 4)
+	transfer := gui.TransferDTO{ID: "new", Stage: "running"}
+	if allocs := testing.AllocsPerRun(100, func() {
+		a.active = base[:0]
+		a.upsertTransfer(transfer)
+	}); allocs != 0 {
+		t.Errorf("upsertTransfer allocs = %v", allocs)
 	}
 }
 

@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/thedavidweng/rainforest/internal/gui"
 )
 
 func TestTrayIconValidPNG(t *testing.T) {
@@ -61,5 +64,21 @@ func TestResolveDesktopDataDirRejectsTempFallback(t *testing.T) {
 	_, err := resolveDesktopDataDir(filepath.Join(os.TempDir(), "rainforest"))
 	if err == nil {
 		t.Fatal("expected resolveDesktopDataDir to reject os.TempDir() fallback")
+	}
+}
+
+func TestTrayProgressRebuildThrottle(t *testing.T) {
+	previous := []gui.TrayRow{{Label: "↑ photos · running · 10%", Action: gui.TrayActionNone}}
+	changed := []gui.TrayRow{{Label: "↑ photos · running · 11%", Action: gui.TrayActionNone}}
+	last := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if !skipTrayProgressRebuild(previous, previous, last, last.Add(time.Hour)) {
+		t.Fatal("unchanged tray labels should skip progress rebuilds")
+	}
+	if !skipTrayProgressRebuild(changed, previous, last, last.Add(100*time.Millisecond)) {
+		t.Fatal("changed tray labels inside 250ms should skip progress rebuilds")
+	}
+	if skipTrayProgressRebuild(changed, previous, last, last.Add(trayProgressRebuildInterval)) {
+		t.Fatal("changed tray labels after 250ms should rebuild")
 	}
 }
