@@ -2,11 +2,27 @@ package store
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/thedavidweng/amazon-photos/pkg/aphotos"
 )
+
+const transferColumns = `id, kind, stage, source_summary, dest_node_id, dest_local_dir,
+	conflict_policy, bytes_done, bytes_total, items_done, items_skipped,
+	items_failed, items_unconfirmed, items_total, error_code,
+	error_message, created_at, updated_at, finished_at`
+
+const transferItemColumns = `id, transfer_id, local_path, name, media_type, size,
+	md5, remote_node_id, status, bytes_done, error_message, updated_at, remote_dir`
+
+const backupRuleColumns = `id, local_path, include_videos, schedule_mode, interval_minutes,
+	conflict_policy, destination_node_id, paused, keep_folder_structure, status,
+	last_scan_at, last_error, created_at, updated_at`
+
+const trackedFileColumns = `backup_rule_id, rel_path, abs_path, size, mtime_ns,
+	md5, remote_node_id, status, last_synced_at`
 
 var ErrNotFound = errors.New("record not found")
 
@@ -217,6 +233,28 @@ func scanBackupRule(r rowScanner) (BackupRule, error) {
 	return rule, nil
 }
 
+func scanTrackedFile(r rowScanner) (TrackedFile, error) {
+	var tf TrackedFile
+	var statusStr, syncedStr string
+	err := r.Scan(
+		&tf.BackupRuleID,
+		&tf.RelPath,
+		&tf.AbsPath,
+		&tf.Size,
+		&tf.MtimeNs,
+		&tf.MD5,
+		&tf.RemoteNodeID,
+		&statusStr,
+		&syncedStr,
+	)
+	if err != nil {
+		return TrackedFile{}, err
+	}
+	tf.Status = ItemStatus(statusStr)
+	tf.LastSyncedAt = parseTime(syncedStr)
+	return tf, nil
+}
+
 func scanTransfer(r rowScanner) (Transfer, error) {
 	var tr Transfer
 	var kindStr, stageStr, conflictStr, createdStr, updatedStr, finishedStr string
@@ -280,6 +318,24 @@ func scanTransferItem(r rowScanner) (TransferItem, error) {
 	return it, nil
 }
 
+func normalizeBackupRule(rule *BackupRule) {
+	rule.LocalPath = filepath.Clean(strings.TrimSpace(rule.LocalPath))
+	if rule.ScheduleMode != ScheduleInterval {
+		rule.ScheduleMode = ScheduleImmediate
+	}
+	if rule.IntervalMinutes <= 0 {
+		rule.IntervalMinutes = 15
+	}
+	rule.ConflictPolicy = normalizeConflict(rule.ConflictPolicy)
+	if rule.Status == "" {
+		if rule.Paused {
+			rule.Status = BackupStatusPaused
+		} else {
+			rule.Status = BackupStatusActive
+		}
+	}
+}
+
 func normalizeConflict(p aphotos.ConflictPolicy) aphotos.ConflictPolicy {
 	switch p {
 	case aphotos.ConflictFail, aphotos.ConflictSkip, aphotos.ConflictRename:
@@ -310,7 +366,81 @@ func formatTimePtr(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
+func parseTimeFast(s string) (time.Time, bool) {
+	if len(s) < 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
+		return time.Time{}, false
+	}
+	if s[len(s)-1] != 'Z' {
+		return time.Time{}, false
+	}
+	dig := func(i, n int) (int, bool) {
+		v := 0
+		for j := i; j < i+n; j++ {
+			c := s[j]
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			v = v*10 + int(c-'0')
+		}
+		return v, true
+	}
+	year, ok := dig(0, 4)
+	if !ok {
+		return time.Time{}, false
+	}
+	mon, ok := dig(5, 2)
+	if !ok || mon < 1 || mon > 12 {
+		return time.Time{}, false
+	}
+	day, ok := dig(8, 2)
+	if !ok {
+		return time.Time{}, false
+	}
+	hour, ok := dig(11, 2)
+	if !ok {
+		return time.Time{}, false
+	}
+	minute, ok := dig(14, 2)
+	if !ok {
+		return time.Time{}, false
+	}
+	sec, ok := dig(17, 2)
+	if !ok {
+		return time.Time{}, false
+	}
+	nsec := 0
+	if s[19] == '.' {
+		i := 20
+		frac := 0
+		ndig := 0
+		for i < len(s)-1 && s[i] >= '0' && s[i] <= '9' {
+			if ndig < 9 {
+				frac = frac*10 + int(s[i]-'0')
+				ndig++
+			}
+			i++
+		}
+		if i != len(s)-1 || ndig == 0 {
+			return time.Time{}, false
+		}
+		for ndig < 9 {
+			frac *= 10
+			ndig++
+		}
+		nsec = frac
+	} else if s[19] != 'Z' || len(s) != 20 {
+		return time.Time{}, false
+	}
+	return time.Date(year, time.Month(mon), day, hour, minute, sec, nsec, time.UTC), true
+}
+
 func parseTime(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, ok := parseTimeFast(raw); ok {
+		return t
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return time.Time{}

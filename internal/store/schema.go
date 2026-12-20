@@ -8,13 +8,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/thedavidweng/rainforest/internal/credstore"
 )
 
+type cachedSettings struct {
+	val   Settings
+	stamp [2]int64
+}
+
 type Store struct {
 	db   *sql.DB
 	path string
+
+	settingsMu    sync.RWMutex
+	settingsCache *cachedSettings
+
+	prepUpdateTransfer     lazyStmt
+	prepGetTransfer        lazyStmt
+	prepUpdateTransferItem lazyStmt
+	prepUpsertTrackedFile  lazyStmt
 }
 
 func DefaultDBPath() string {
@@ -64,6 +78,91 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+const updateTransferSQL = `
+	UPDATE transfers SET
+		stage = ?,
+		source_summary = ?,
+		dest_node_id = ?,
+		dest_local_dir = ?,
+		conflict_policy = ?,
+		bytes_done = ?,
+		bytes_total = ?,
+		items_done = ?,
+		items_skipped = ?,
+		items_failed = ?,
+		items_unconfirmed = ?,
+		items_total = ?,
+		error_code = ?,
+		error_message = ?,
+		updated_at = ?,
+		finished_at = ?
+	WHERE id = ?
+`
+
+const getTransferSQL = `
+	SELECT ` + transferColumns + `
+	FROM transfers WHERE id = ?
+`
+
+const updateTransferItemSQL = `
+	UPDATE transfer_items SET
+		local_path = ?,
+		name = ?,
+		media_type = ?,
+		size = ?,
+		md5 = ?,
+		remote_node_id = ?,
+		status = ?,
+		bytes_done = ?,
+		error_message = ?,
+		updated_at = ?,
+		remote_dir = ?
+	WHERE id = ?
+`
+
+const upsertTrackedFileSQL = `
+	INSERT INTO tracked_files (
+		` + trackedFileColumns + `
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(backup_rule_id, rel_path) DO UPDATE SET
+		abs_path = excluded.abs_path,
+		size = excluded.size,
+		mtime_ns = excluded.mtime_ns,
+		md5 = excluded.md5,
+		remote_node_id = excluded.remote_node_id,
+		status = excluded.status,
+		last_synced_at = excluded.last_synced_at
+`
+
+type lazyStmt struct {
+	once sync.Once
+	stmt *sql.Stmt
+	err  error
+}
+
+func (l *lazyStmt) get(ctx context.Context, db *sql.DB, query string) (*sql.Stmt, error) {
+	l.once.Do(func() {
+		l.stmt, l.err = db.PrepareContext(ctx, query)
+	})
+	return l.stmt, l.err
+}
+
+func (s *Store) execPrepared(ctx context.Context, l *lazyStmt, query string, args ...any) (sql.Result, error) {
+	stmt, err := l.get(ctx, s.db, query)
+	if err != nil {
+		return s.db.ExecContext(ctx, query, args...)
+	}
+	return stmt.ExecContext(ctx, args...)
+}
+
+func (s *Store) queryRowPrepared(ctx context.Context, l *lazyStmt, query string, args ...any) *sql.Row {
+	stmt, err := l.get(ctx, s.db, query)
+	if err != nil {
+		return s.db.QueryRowContext(ctx, query, args...)
+	}
+	return stmt.QueryRowContext(ctx, args...)
 }
 
 func (s *Store) migrate(ctx context.Context) error {

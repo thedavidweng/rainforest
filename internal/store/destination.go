@@ -7,8 +7,12 @@ import (
 )
 
 func (s *Store) BindDestination(ctx context.Context, key, scope string) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO destination_bindings (id, scope) VALUES (?, ?)`, key, scope); err != nil {
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO destination_bindings (id, scope) VALUES (?, ?)`, key, scope)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
 	}
 	var existing string
 	if err := s.db.QueryRowContext(ctx, `SELECT scope FROM destination_bindings WHERE id = ?`, key).Scan(&existing); err != nil {
