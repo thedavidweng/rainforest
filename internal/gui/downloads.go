@@ -59,22 +59,8 @@ func (d *Downloads) ListDestinations(ctx context.Context) (*RecoverySourcesDTO, 
 	for i := range src.ConfirmedItems {
 		confirmed = append(confirmed, toTransferItemDTO(src.ConfirmedItems[i]))
 	}
-	folders := make([]RecoveryContainerDTO, 0, len(src.Folders))
-	for i := range src.Folders {
-		folders = append(folders, RecoveryContainerDTO{
-			ID:   src.Folders[i].ID,
-			Name: src.Folders[i].Name,
-			Kind: string(src.Folders[i].Kind),
-		})
-	}
-	albums := make([]RecoveryContainerDTO, 0, len(src.Albums))
-	for i := range src.Albums {
-		albums = append(albums, RecoveryContainerDTO{
-			ID:   src.Albums[i].ID,
-			Name: src.Albums[i].Name,
-			Kind: string(src.Albums[i].Kind),
-		})
-	}
+	folders := toRecoveryContainerDTOs(src.Folders)
+	albums := toRecoveryContainerDTOs(src.Albums)
 
 	notes := "Recovery download supports confirmed transfer history items, explicit remote node IDs, and verified folders or albums."
 	if src.Evidence != "verified" {
@@ -133,4 +119,16 @@ func (d *Downloads) PickTargetDirectory(ctx context.Context) (string, error) {
 		return "", toError(err)
 	}
 	return path, nil
+}
+
+func toRecoveryContainerDTOs(in []engine.RecoveryContainer) []RecoveryContainerDTO {
+	out := make([]RecoveryContainerDTO, 0, len(in))
+	for i := range in {
+		out = append(out, RecoveryContainerDTO{
+			ID:   in[i].ID,
+			Name: in[i].Name,
+			Kind: string(in[i].Kind),
+		})
+	}
+	return out
 }

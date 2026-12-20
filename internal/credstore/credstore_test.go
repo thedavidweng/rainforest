@@ -201,6 +201,73 @@ func TestStoreImportFileClearAndRedaction(t *testing.T) {
 	}
 }
 
+func TestFileStoreCacheCopiesAndInvalidatesOnSave(t *testing.T) {
+	t.Parallel()
+	cs := credstore.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
+	first := credstore.Credentials{
+		Region: aphotos.RegionUS,
+		Cookies: map[string]string{
+			"session-id": "140-first",
+			"ubid-main":  "130-first",
+			"at-main":    "Atza|First",
+		},
+	}
+	if err := cs.Save(first); err != nil {
+		t.Fatalf("Save first: %v", err)
+	}
+	loaded, err := cs.Load()
+	if err != nil {
+		t.Fatalf("Load first: %v", err)
+	}
+	loaded.Cookies["session-id"] = "mutated"
+	again, err := cs.Load()
+	if err != nil {
+		t.Fatalf("Load cached: %v", err)
+	}
+	if got := again.Cookies["session-id"]; got != "140-first" {
+		t.Fatalf("cached cookie = %q, want caller mutation isolated", got)
+	}
+
+	second := first
+	second.Cookies = map[string]string{
+		"session-id": "140-second",
+		"ubid-main":  "130-second",
+		"at-main":    "Atza|Second",
+	}
+	if err := cs.Save(second); err != nil {
+		t.Fatalf("Save second: %v", err)
+	}
+	reloaded, err := cs.Load()
+	if err != nil {
+		t.Fatalf("Load after Save: %v", err)
+	}
+	if got := reloaded.Cookies["session-id"]; got != "140-second" {
+		t.Fatalf("cookie after Save = %q, want cache invalidated", got)
+	}
+}
+
+func BenchmarkCredStoreLoad(b *testing.B) {
+	vaultPath := filepath.Join(b.TempDir(), "credentials.json")
+	cs := credstore.NewFileStore(vaultPath)
+	if err := cs.Save(credstore.Credentials{
+		Region: aphotos.RegionUS,
+		Cookies: map[string]string{
+			"session-id": "140-bench-111",
+			"ubid-main":  "130-bench-222",
+			"at-main":    "Atza|Benchmark",
+		},
+	}); err != nil {
+		b.Fatalf("Save: %v", err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := cs.Load(); err != nil {
+			b.Fatalf("Load: %v", err)
+		}
+	}
+}
+
 func TestResolveDataDirRefusesTempDirAndMissingConfig(t *testing.T) {
 	t.Parallel()
 
