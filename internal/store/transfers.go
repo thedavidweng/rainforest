@@ -63,49 +63,80 @@ func (s *Store) CreateTransfer(ctx context.Context, tr Transfer, items []Transfe
 		return Transfer{}, fmt.Errorf("insert transfer: %w", err)
 	}
 
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO transfer_items (
-			id, transfer_id, local_path, name, media_type, size,
-			md5, remote_node_id, status, bytes_done, error_message, updated_at, remote_dir
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return Transfer{}, fmt.Errorf("prepare transfer item insert: %w", err)
-	}
-	defer func() { _ = stmt.Close() }()
+	const itemCols = 13
+	const chunkSize = 75
 
-	for i := range items {
-		it := items[i]
-		if strings.TrimSpace(it.ID) == "" {
-			it.ID = uuid.NewString()
+	rowPlaceholder := "(" + strings.TrimSuffix(strings.Repeat("?,", itemCols), ",") + ")"
+	args := make([]any, 0, chunkSize*itemCols)
+	chunkStmts := map[int]*sql.Stmt{}
+	defer func() {
+		for _, stmt := range chunkStmts {
+			_ = stmt.Close()
 		}
-		it.TransferID = tr.ID
-		if it.UpdatedAt.IsZero() {
-			it.UpdatedAt = now
+	}()
+	insertChunk := func(rows []TransferItem) error {
+		if len(rows) == 0 {
+			return nil
 		}
-		if it.MediaType == "" {
-			it.MediaType = MediaTypePhoto
+		var qb strings.Builder
+		qb.WriteString(`INSERT INTO transfer_items (` + transferItemColumns + `) VALUES `)
+		args = args[:0]
+		for i := range rows {
+			it := rows[i]
+			if strings.TrimSpace(it.ID) == "" {
+				it.ID = uuid.NewString()
+			}
+			it.TransferID = tr.ID
+			if it.UpdatedAt.IsZero() {
+				it.UpdatedAt = now
+			}
+			if it.MediaType == "" {
+				it.MediaType = MediaTypePhoto
+			}
+			if it.Status == "" {
+				it.Status = ItemStatusQueued
+			}
+			if i > 0 {
+				qb.WriteString(",")
+			}
+			qb.WriteString(rowPlaceholder)
+			args = append(args,
+				it.ID,
+				it.TransferID,
+				it.LocalPath,
+				it.Name,
+				string(it.MediaType),
+				it.Size,
+				strings.ToLower(strings.TrimSpace(it.MD5)),
+				strings.TrimSpace(it.RemoteNodeID),
+				string(it.Status),
+				it.BytesDone,
+				aphotos.Redact(it.ErrorMessage),
+				formatTime(it.UpdatedAt),
+				it.RemoteDir,
+			)
 		}
-		if it.Status == "" {
-			it.Status = ItemStatusQueued
+		stmt, ok := chunkStmts[len(rows)]
+		if !ok {
+			var err error
+			stmt, err = tx.PrepareContext(ctx, qb.String())
+			if err != nil {
+				return fmt.Errorf("prepare transfer items insert: %w", err)
+			}
+			chunkStmts[len(rows)] = stmt
 		}
-		_, err = stmt.ExecContext(ctx,
-			it.ID,
-			it.TransferID,
-			it.LocalPath,
-			it.Name,
-			string(it.MediaType),
-			it.Size,
-			strings.ToLower(strings.TrimSpace(it.MD5)),
-			strings.TrimSpace(it.RemoteNodeID),
-			string(it.Status),
-			it.BytesDone,
-			aphotos.Redact(it.ErrorMessage),
-			formatTime(it.UpdatedAt),
-			it.RemoteDir,
-		)
-		if err != nil {
-			return Transfer{}, fmt.Errorf("insert transfer item: %w", err)
+		if _, err := stmt.ExecContext(ctx, args...); err != nil {
+			return fmt.Errorf("insert transfer items: %w", err)
+		}
+		return nil
+	}
+	for start := 0; start < len(items); start += chunkSize {
+		end := start + chunkSize
+		if end > len(items) {
+			end = len(items)
+		}
+		if err := insertChunk(items[start:end]); err != nil {
+			return Transfer{}, err
 		}
 	}
 
@@ -119,26 +150,7 @@ func (s *Store) UpdateTransfer(ctx context.Context, tr Transfer) error {
 	if tr.UpdatedAt.IsZero() {
 		tr.UpdatedAt = time.Now().UTC()
 	}
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE transfers SET
-			stage = ?,
-			source_summary = ?,
-			dest_node_id = ?,
-			dest_local_dir = ?,
-			conflict_policy = ?,
-			bytes_done = ?,
-			bytes_total = ?,
-			items_done = ?,
-			items_skipped = ?,
-			items_failed = ?,
-			items_unconfirmed = ?,
-			items_total = ?,
-			error_code = ?,
-			error_message = ?,
-			updated_at = ?,
-			finished_at = ?
-		WHERE id = ?
-	`,
+	res, err := s.execPrepared(ctx, &s.prepUpdateTransfer, updateTransferSQL,
 		string(tr.Stage),
 		tr.SourceSummary,
 		tr.DestNodeID,
@@ -168,13 +180,7 @@ func (s *Store) UpdateTransfer(ctx context.Context, tr Transfer) error {
 }
 
 func (s *Store) GetTransfer(ctx context.Context, id string) (Transfer, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, kind, stage, source_summary, dest_node_id, dest_local_dir,
-		       conflict_policy, bytes_done, bytes_total, items_done, items_skipped,
-		       items_failed, items_unconfirmed, items_total, error_code,
-		       error_message, created_at, updated_at, finished_at
-		FROM transfers WHERE id = ?
-	`, id)
+	row := s.queryRowPrepared(ctx, &s.prepGetTransfer, getTransferSQL, id)
 	tr, err := scanTransfer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Transfer{}, ErrNotFound
@@ -187,10 +193,7 @@ func (s *Store) ListTransfers(ctx context.Context, limit int) ([]Transfer, error
 		limit = 200
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, kind, stage, source_summary, dest_node_id, dest_local_dir,
-		       conflict_policy, bytes_done, bytes_total, items_done, items_skipped,
-		       items_failed, items_unconfirmed, items_total, error_code,
-		       error_message, created_at, updated_at, finished_at
+		SELECT `+transferColumns+`
 		FROM transfers ORDER BY created_at DESC, id DESC LIMIT ?
 	`, limit)
 	if err != nil {
@@ -198,7 +201,7 @@ func (s *Store) ListTransfers(ctx context.Context, limit int) ([]Transfer, error
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []Transfer
+	out := make([]Transfer, 0, limit)
 	for rows.Next() {
 		tr, sErr := scanTransfer(rows)
 		if sErr != nil {
@@ -241,8 +244,7 @@ func (s *Store) ListTransfersNeedingReconciliation(ctx context.Context) ([]Trans
 
 func (s *Store) GetTransferItem(ctx context.Context, itemID string) (TransferItem, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, transfer_id, local_path, name, media_type, size,
-		       md5, remote_node_id, status, bytes_done, error_message, updated_at, remote_dir
+		SELECT `+transferItemColumns+`
 		FROM transfer_items WHERE id = ?
 	`, itemID)
 	it, err := scanTransferItem(row)
@@ -253,9 +255,12 @@ func (s *Store) GetTransferItem(ctx context.Context, itemID string) (TransferIte
 }
 
 func (s *Store) ListTransferItems(ctx context.Context, transferID string) ([]TransferItem, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM transfer_items WHERE transfer_id = ?`, transferID).Scan(&count); err != nil {
+		return nil, fmt.Errorf("count transfer items: %w", err)
+	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, transfer_id, local_path, name, media_type, size,
-		       md5, remote_node_id, status, bytes_done, error_message, updated_at, remote_dir
+		SELECT `+transferItemColumns+`
 		FROM transfer_items WHERE transfer_id = ? ORDER BY id ASC
 	`, transferID)
 	if err != nil {
@@ -263,7 +268,7 @@ func (s *Store) ListTransferItems(ctx context.Context, transferID string) ([]Tra
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []TransferItem
+	out := make([]TransferItem, 0, count)
 	for rows.Next() {
 		it, sErr := scanTransferItem(rows)
 		if sErr != nil {
@@ -327,28 +332,38 @@ func (s *Store) BulkUpdateTransferItemStatus(ctx context.Context, transferID str
 }
 
 func (s *Store) UpdateTransferItem(ctx context.Context, item TransferItem) error {
-	return updateTransferItem(ctx, s.db, item)
+	if item.UpdatedAt.IsZero() {
+		item.UpdatedAt = time.Now().UTC()
+	}
+	res, err := s.execPrepared(ctx, &s.prepUpdateTransferItem, updateTransferItemSQL,
+		item.LocalPath,
+		item.Name,
+		string(item.MediaType),
+		item.Size,
+		strings.ToLower(strings.TrimSpace(item.MD5)),
+		strings.TrimSpace(item.RemoteNodeID),
+		string(item.Status),
+		item.BytesDone,
+		aphotos.Redact(item.ErrorMessage),
+		formatTime(item.UpdatedAt),
+		item.RemoteDir,
+		item.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update transfer item: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func updateTransferItem(ctx context.Context, db sqlExecutor, item TransferItem) error {
 	if item.UpdatedAt.IsZero() {
 		item.UpdatedAt = time.Now().UTC()
 	}
-	res, err := db.ExecContext(ctx, `
-		UPDATE transfer_items SET
-			local_path = ?,
-			name = ?,
-			media_type = ?,
-			size = ?,
-			md5 = ?,
-			remote_node_id = ?,
-			status = ?,
-			bytes_done = ?,
-			error_message = ?,
-			updated_at = ?,
-			remote_dir = ?
-		WHERE id = ?
-	`,
+	res, err := db.ExecContext(ctx, updateTransferItemSQL,
 		item.LocalPath,
 		item.Name,
 		string(item.MediaType),
@@ -376,13 +391,18 @@ func (s *Store) ListConfirmedItems(ctx context.Context, limit int) ([]TransferIt
 	if limit <= 0 {
 		limit = 100
 	}
+	itemCols := strings.Split(transferItemColumns, ",")
+	prefixed := make([]string, len(itemCols))
+	for i, c := range itemCols {
+		prefixed[i] = "i." + strings.TrimSpace(c)
+	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.transfer_id, i.local_path, i.name, i.media_type, i.size,
-		       i.md5, i.remote_node_id, i.status, i.bytes_done, i.error_message, i.updated_at, i.remote_dir
+		SELECT `+strings.Join(prefixed, ", ")+`, MAX(i.updated_at)
 		FROM transfer_items i
 		JOIN transfers t ON t.id = i.transfer_id
 		WHERE i.status = 'confirmed' AND i.remote_node_id != '' AND t.kind IN ('upload', 'backup')
-		ORDER BY i.updated_at DESC, i.id DESC
+		GROUP BY i.remote_node_id
+		ORDER BY MAX(i.updated_at) DESC
 		LIMIT ?
 	`, limit)
 	if err != nil {
@@ -390,17 +410,31 @@ func (s *Store) ListConfirmedItems(ctx context.Context, limit int) ([]TransferIt
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []TransferItem
-	seen := make(map[string]struct{})
+	out := make([]TransferItem, 0, limit)
 	for rows.Next() {
-		it, sErr := scanTransferItem(rows)
-		if sErr != nil {
+		var it TransferItem
+		var mediaStr, statusStr, updatedStr, maxUpdated string
+		if sErr := rows.Scan(
+			&it.ID,
+			&it.TransferID,
+			&it.LocalPath,
+			&it.Name,
+			&mediaStr,
+			&it.Size,
+			&it.MD5,
+			&it.RemoteNodeID,
+			&statusStr,
+			&it.BytesDone,
+			&it.ErrorMessage,
+			&updatedStr,
+			&it.RemoteDir,
+			&maxUpdated,
+		); sErr != nil {
 			return nil, sErr
 		}
-		if _, dup := seen[it.RemoteNodeID]; dup {
-			continue
-		}
-		seen[it.RemoteNodeID] = struct{}{}
+		it.MediaType = MediaType(mediaStr)
+		it.Status = ItemStatus(statusStr)
+		it.UpdatedAt = parseTime(updatedStr)
 		out = append(out, it)
 	}
 	return out, rows.Err()

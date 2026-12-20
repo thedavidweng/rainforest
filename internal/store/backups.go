@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,6 +13,14 @@ import (
 )
 
 func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
+	s.settingsMu.RLock()
+	if cached := s.settingsCache; cached != nil {
+		out := *cached
+		s.settingsMu.RUnlock()
+		return out, nil
+	}
+	s.settingsMu.RUnlock()
+
 	var out Settings
 	var conflict string
 	var launch, tray, notify, stopped int
@@ -46,6 +53,10 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	if out.MaxUploadConcurrency <= 0 {
 		out.MaxUploadConcurrency = 2
 	}
+	s.settingsMu.Lock()
+	cached := out
+	s.settingsCache = &cached
+	s.settingsMu.Unlock()
 	return out, nil
 }
 
@@ -83,6 +94,19 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg Settings) error {
 	if err != nil {
 		return fmt.Errorf("update settings: %w", err)
 	}
+	cached := Settings{
+		Region:                 strings.ToLower(strings.TrimSpace(cfg.Region)),
+		MaxMetadataConcurrency: metaConc,
+		MaxUploadConcurrency:   upConc,
+		DefaultConflictPolicy:  conflict,
+		LaunchAtLogin:          cfg.LaunchAtLogin,
+		CloseToTray:            cfg.CloseToTray,
+		NotificationsEnabled:   cfg.NotificationsEnabled,
+		BackupsStopped:         cfg.BackupsStopped,
+	}
+	s.settingsMu.Lock()
+	s.settingsCache = &cached
+	s.settingsMu.Unlock()
 	return nil
 }
 
@@ -91,21 +115,7 @@ func (s *Store) CreateBackupRule(ctx context.Context, rule BackupRule) (BackupRu
 	if strings.TrimSpace(rule.ID) == "" {
 		rule.ID = uuid.NewString()
 	}
-	rule.LocalPath = filepath.Clean(strings.TrimSpace(rule.LocalPath))
-	if rule.ScheduleMode != ScheduleInterval {
-		rule.ScheduleMode = ScheduleImmediate
-	}
-	if rule.IntervalMinutes <= 0 {
-		rule.IntervalMinutes = 15
-	}
-	rule.ConflictPolicy = normalizeConflict(rule.ConflictPolicy)
-	if rule.Status == "" {
-		if rule.Paused {
-			rule.Status = BackupStatusPaused
-		} else {
-			rule.Status = BackupStatusActive
-		}
-	}
+	normalizeBackupRule(&rule)
 	if rule.CreatedAt.IsZero() {
 		rule.CreatedAt = now
 	}
@@ -115,9 +125,7 @@ func (s *Store) CreateBackupRule(ctx context.Context, rule BackupRule) (BackupRu
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO backup_rules (
-			id, local_path, include_videos, schedule_mode, interval_minutes,
-			conflict_policy, destination_node_id, paused, keep_folder_structure, status,
-			last_scan_at, last_error, created_at, updated_at
+			`+backupRuleColumns+`
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		rule.ID,
@@ -145,21 +153,7 @@ func (s *Store) UpdateBackupRule(ctx context.Context, rule BackupRule) (BackupRu
 	if rule.UpdatedAt.IsZero() {
 		rule.UpdatedAt = time.Now().UTC()
 	}
-	rule.LocalPath = filepath.Clean(strings.TrimSpace(rule.LocalPath))
-	if rule.ScheduleMode != ScheduleInterval {
-		rule.ScheduleMode = ScheduleImmediate
-	}
-	if rule.IntervalMinutes <= 0 {
-		rule.IntervalMinutes = 15
-	}
-	rule.ConflictPolicy = normalizeConflict(rule.ConflictPolicy)
-	if rule.Status == "" {
-		if rule.Paused {
-			rule.Status = BackupStatusPaused
-		} else {
-			rule.Status = BackupStatusActive
-		}
-	}
+	normalizeBackupRule(&rule)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -219,7 +213,7 @@ func (s *Store) UpdateBackupRule(ctx context.Context, rule BackupRule) (BackupRu
 	if err := tx.Commit(); err != nil {
 		return BackupRule{}, err
 	}
-	return s.GetBackupRule(ctx, rule.ID)
+	return rule, nil
 }
 
 func (s *Store) SetBackupRuleStatus(ctx context.Context, id string, status BackupStatus, lastErr string, lastScanAt *time.Time) error {
@@ -238,9 +232,7 @@ func (s *Store) SetBackupRuleStatus(ctx context.Context, id string, status Backu
 
 func (s *Store) GetBackupRule(ctx context.Context, id string) (BackupRule, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, local_path, include_videos, schedule_mode, interval_minutes,
-		       conflict_policy, destination_node_id, paused, keep_folder_structure, status,
-		       last_scan_at, last_error, created_at, updated_at
+		SELECT `+backupRuleColumns+`
 		FROM backup_rules WHERE id = ?
 	`, id)
 	rule, err := scanBackupRule(row)
@@ -252,9 +244,7 @@ func (s *Store) GetBackupRule(ctx context.Context, id string) (BackupRule, error
 
 func (s *Store) ListBackupRules(ctx context.Context) ([]BackupRule, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, local_path, include_videos, schedule_mode, interval_minutes,
-		       conflict_policy, destination_node_id, paused, keep_folder_structure, status,
-		       last_scan_at, last_error, created_at, updated_at
+		SELECT `+backupRuleColumns+`
 		FROM backup_rules ORDER BY created_at ASC, id ASC
 	`)
 	if err != nil {
@@ -286,7 +276,102 @@ func (s *Store) DeleteBackupRule(ctx context.Context, id string) error {
 }
 
 func (s *Store) UpsertTrackedFile(ctx context.Context, tf TrackedFile) error {
-	return upsertTrackedFile(ctx, s.db, tf)
+	if tf.LastSyncedAt.IsZero() {
+		tf.LastSyncedAt = time.Now().UTC()
+	}
+	_, err := s.execPrepared(ctx, &s.prepUpsertTrackedFile, upsertTrackedFileSQL,
+		tf.BackupRuleID,
+		tf.RelPath,
+		tf.AbsPath,
+		tf.Size,
+		tf.MtimeNs,
+		strings.ToLower(strings.TrimSpace(tf.MD5)),
+		strings.TrimSpace(tf.RemoteNodeID),
+		string(tf.Status),
+		formatTime(tf.LastSyncedAt),
+	)
+	if err != nil {
+		return fmt.Errorf("upsert tracked file: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpsertTrackedFiles(ctx context.Context, files []TrackedFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upsert tracked files tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const cols = 9
+	const chunkSize = 100
+	rowPlaceholder := "(" + strings.TrimSuffix(strings.Repeat("?,", cols), ",") + ")"
+	now := time.Now().UTC()
+	chunkStmts := map[int]*sql.Stmt{}
+	defer func() {
+		for _, stmt := range chunkStmts {
+			_ = stmt.Close()
+		}
+	}()
+	for start := 0; start < len(files); start += chunkSize {
+		end := start + chunkSize
+		if end > len(files) {
+			end = len(files)
+		}
+		chunk := files[start:end]
+		var qb strings.Builder
+		qb.WriteString(`INSERT INTO tracked_files (` + trackedFileColumns + `) VALUES `)
+		args := make([]any, 0, len(chunk)*cols)
+		for i := range chunk {
+			tf := chunk[i]
+			if tf.LastSyncedAt.IsZero() {
+				tf.LastSyncedAt = now
+			}
+			if i > 0 {
+				qb.WriteString(",")
+			}
+			qb.WriteString(rowPlaceholder)
+			args = append(args,
+				tf.BackupRuleID,
+				tf.RelPath,
+				tf.AbsPath,
+				tf.Size,
+				tf.MtimeNs,
+				strings.ToLower(strings.TrimSpace(tf.MD5)),
+				strings.TrimSpace(tf.RemoteNodeID),
+				string(tf.Status),
+				formatTime(tf.LastSyncedAt),
+			)
+		}
+		qb.WriteString(`
+		ON CONFLICT(backup_rule_id, rel_path) DO UPDATE SET
+			abs_path = excluded.abs_path,
+			size = excluded.size,
+			mtime_ns = excluded.mtime_ns,
+			md5 = excluded.md5,
+			remote_node_id = excluded.remote_node_id,
+			status = excluded.status,
+			last_synced_at = excluded.last_synced_at`)
+		stmt, ok := chunkStmts[len(chunk)]
+		if !ok {
+			var err error
+			stmt, err = tx.PrepareContext(ctx, qb.String())
+			if err != nil {
+				return fmt.Errorf("prepare upsert tracked files: %w", err)
+			}
+			chunkStmts[len(chunk)] = stmt
+		}
+		if _, err := stmt.ExecContext(ctx, args...); err != nil {
+			return fmt.Errorf("upsert tracked files: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit upsert tracked files tx: %w", err)
+	}
+	return nil
 }
 
 func upsertTrackedFile(ctx context.Context, db sqlExecutor, tf TrackedFile) error {
@@ -295,8 +380,7 @@ func upsertTrackedFile(ctx context.Context, db sqlExecutor, tf TrackedFile) erro
 	}
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO tracked_files (
-			backup_rule_id, rel_path, abs_path, size, mtime_ns,
-			md5, remote_node_id, status, last_synced_at
+			`+trackedFileColumns+`
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(backup_rule_id, rel_path) DO UPDATE SET
 			abs_path = excluded.abs_path,
@@ -324,38 +408,27 @@ func upsertTrackedFile(ctx context.Context, db sqlExecutor, tf TrackedFile) erro
 }
 
 func (s *Store) GetTrackedFile(ctx context.Context, ruleID, relPath string) (TrackedFile, error) {
-	var tf TrackedFile
-	var statusStr, syncedStr string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT backup_rule_id, rel_path, abs_path, size, mtime_ns,
-		       md5, remote_node_id, status, last_synced_at
+	row := s.db.QueryRowContext(ctx, `
+		SELECT `+trackedFileColumns+`
 		FROM tracked_files WHERE backup_rule_id = ? AND rel_path = ?
-	`, ruleID, relPath).Scan(
-		&tf.BackupRuleID,
-		&tf.RelPath,
-		&tf.AbsPath,
-		&tf.Size,
-		&tf.MtimeNs,
-		&tf.MD5,
-		&tf.RemoteNodeID,
-		&statusStr,
-		&syncedStr,
-	)
+	`, ruleID, relPath)
+	tf, err := scanTrackedFile(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TrackedFile{}, ErrNotFound
 	}
 	if err != nil {
 		return TrackedFile{}, fmt.Errorf("get tracked file: %w", err)
 	}
-	tf.Status = ItemStatus(statusStr)
-	tf.LastSyncedAt = parseTime(syncedStr)
 	return tf, nil
 }
 
 func (s *Store) ListTrackedFiles(ctx context.Context, ruleID string) ([]TrackedFile, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracked_files WHERE backup_rule_id = ?`, ruleID).Scan(&count); err != nil {
+		return nil, fmt.Errorf("count tracked files: %w", err)
+	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT backup_rule_id, rel_path, abs_path, size, mtime_ns,
-		       md5, remote_node_id, status, last_synced_at
+		SELECT `+trackedFileColumns+`
 		FROM tracked_files WHERE backup_rule_id = ? ORDER BY rel_path ASC
 	`, ruleID)
 	if err != nil {
@@ -363,25 +436,12 @@ func (s *Store) ListTrackedFiles(ctx context.Context, ruleID string) ([]TrackedF
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []TrackedFile
+	out := make([]TrackedFile, 0, count)
 	for rows.Next() {
-		var tf TrackedFile
-		var statusStr, syncedStr string
-		if sErr := rows.Scan(
-			&tf.BackupRuleID,
-			&tf.RelPath,
-			&tf.AbsPath,
-			&tf.Size,
-			&tf.MtimeNs,
-			&tf.MD5,
-			&tf.RemoteNodeID,
-			&statusStr,
-			&syncedStr,
-		); sErr != nil {
+		tf, sErr := scanTrackedFile(rows)
+		if sErr != nil {
 			return nil, sErr
 		}
-		tf.Status = ItemStatus(statusStr)
-		tf.LastSyncedAt = parseTime(syncedStr)
 		out = append(out, tf)
 	}
 	return out, rows.Err()
