@@ -13,12 +13,17 @@ import (
 	"github.com/thedavidweng/rainforest/internal/credstore"
 )
 
+type cachedSettings struct {
+	val   Settings
+	stamp [2]int64
+}
+
 type Store struct {
 	db   *sql.DB
 	path string
 
 	settingsMu    sync.RWMutex
-	settingsCache *Settings
+	settingsCache *cachedSettings
 
 	prepUpdateTransfer     lazyStmt
 	prepGetTransfer        lazyStmt

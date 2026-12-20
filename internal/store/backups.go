@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -12,10 +13,23 @@ import (
 	"github.com/thedavidweng/amazon-photos/pkg/aphotos"
 )
 
+func (s *Store) settingsFileStamp() (stamp [2]int64, fileBacked bool) {
+	if s.path == "" || s.path == ":memory:" || strings.HasPrefix(s.path, "file:") {
+		return stamp, false
+	}
+	if fi, err := os.Stat(s.path + "-wal"); err == nil {
+		stamp[1] = fi.ModTime().UnixNano() + fi.Size()
+	} else if fi, err := os.Stat(s.path); err == nil {
+		stamp[0] = fi.ModTime().UnixNano() + fi.Size()
+	}
+	return stamp, true
+}
+
 func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
+	stamp, fileBacked := s.settingsFileStamp()
 	s.settingsMu.RLock()
-	if cached := s.settingsCache; cached != nil {
-		out := *cached
+	if cached := s.settingsCache; cached != nil && (!fileBacked || cached.stamp == stamp) {
+		out := cached.val
 		s.settingsMu.RUnlock()
 		return out, nil
 	}
@@ -53,14 +67,20 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	if out.MaxUploadConcurrency <= 0 {
 		out.MaxUploadConcurrency = 2
 	}
+	if fileBacked {
+		if stamp2, _ := s.settingsFileStamp(); stamp2 != stamp {
+			return out, nil
+		}
+	}
 	s.settingsMu.Lock()
-	cached := out
-	s.settingsCache = &cached
+	s.settingsCache = &cachedSettings{val: out, stamp: stamp}
 	s.settingsMu.Unlock()
 	return out, nil
 }
 
 func (s *Store) UpdateSettings(ctx context.Context, cfg Settings) error {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	metaConc := cfg.MaxMetadataConcurrency
 	if metaConc <= 0 {
 		metaConc = 4
@@ -104,9 +124,11 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg Settings) error {
 		NotificationsEnabled:   cfg.NotificationsEnabled,
 		BackupsStopped:         cfg.BackupsStopped,
 	}
-	s.settingsMu.Lock()
-	s.settingsCache = &cached
-	s.settingsMu.Unlock()
+	stamp, fileBacked := s.settingsFileStamp()
+	if !fileBacked {
+		stamp = [2]int64{}
+	}
+	s.settingsCache = &cachedSettings{val: cached, stamp: stamp}
 	return nil
 }
 

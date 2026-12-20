@@ -12,6 +12,64 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestStoreSettingsCacheInvalidatesAcrossHandles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+
+	a, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open a: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+	b, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open b: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	cfg, err := a.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	cfg.Region = "us"
+	if err := a.UpdateSettings(ctx, cfg); err != nil {
+		t.Fatalf("UpdateSettings a: %v", err)
+	}
+	if _, err := a.GetSettings(ctx); err != nil {
+		t.Fatalf("prime cache: %v", err)
+	}
+
+	other, err := b.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSettings b: %v", err)
+	}
+	other.Region = "eu"
+	if err := b.UpdateSettings(ctx, other); err != nil {
+		t.Fatalf("UpdateSettings b: %v", err)
+	}
+
+	seen, err := a.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSettings a after external write: %v", err)
+	}
+	if seen.Region != "eu" {
+		t.Errorf("stale cache: region = %q, want %q", seen.Region, "eu")
+	}
+
+	seen.NotificationsEnabled = !seen.NotificationsEnabled
+	if err := a.UpdateSettings(ctx, seen); err != nil {
+		t.Fatalf("UpdateSettings a prefs: %v", err)
+	}
+	final, err := b.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSettings b final: %v", err)
+	}
+	if final.Region != "eu" {
+		t.Errorf("region overwritten by stale write-back: %q, want eu", final.Region)
+	}
+}
+
 func TestStoreSettingsRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
