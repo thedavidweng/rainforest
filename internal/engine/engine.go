@@ -63,7 +63,7 @@ func New(cfg Config) *Engine {
 	if poll <= 0 {
 		poll = 30 * time.Second
 	}
-	return &Engine{
+	e := &Engine{
 		store:        cfg.Store,
 		credStore:    cfg.CredStore,
 		client:       cfg.Client,
@@ -72,6 +72,12 @@ func New(cfg Config) *Engine {
 		active:       make(map[string]*activeTransferControl),
 		scanning:     make(map[string]string),
 	}
+	if cfg.Store != nil {
+		if settings, err := cfg.Store.GetSettings(context.Background()); err == nil {
+			e.backupsStopped.Store(settings.BackupsStopped)
+		}
+	}
+	return e
 }
 
 func (e *Engine) Store() *store.Store {
