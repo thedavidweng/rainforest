@@ -44,17 +44,19 @@ type Services struct {
 }
 
 type appState struct {
-	mu               sync.RWMutex
-	opts             Options
-	store            *store.Store
-	credStore        credstore.Store
-	engine           *engine.Engine
-	emitter          Emitter
-	picker           FilePicker
-	tray             *TrayTracker
-	launchAtLoginFn  func(enabled bool) error
-	notifiedStages   map[string]store.TransferStage
-	lastReconcileErr string
+	mu                sync.RWMutex
+	opts              Options
+	store             *store.Store
+	credStore         credstore.Store
+	engine            *engine.Engine
+	emitter           Emitter
+	picker            FilePicker
+	tray              *TrayTracker
+	launchAtLoginFn   func(enabled bool) error
+	notifiedStages    map[string]store.TransferStage
+	lastReconcileErr  string
+	settingsCache     store.Settings
+	settingsCacheHeld bool
 }
 
 func NewEmptyServices() *Services {
@@ -124,6 +126,8 @@ func (s *Services) Init(opts Options) (func(), error) {
 	}
 
 	s.state.mu.Lock()
+	s.state.settingsCache = cfg
+	s.state.settingsCacheHeld = true
 	s.state.opts = opts
 	s.state.store = st
 	s.state.credStore = cs
@@ -316,6 +320,26 @@ func (st *appState) emit(name string, data any) {
 	}
 }
 
+func (st *appState) settingsSnapshot() (store.Settings, bool) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.settingsCache, st.settingsCacheHeld
+}
+
+func (st *appState) cacheSettings(cfg store.Settings) {
+	st.mu.Lock()
+	st.settingsCache = cfg
+	st.settingsCacheHeld = true
+	st.mu.Unlock()
+}
+
+func (st *appState) invalidateSettingsCache() {
+	st.mu.Lock()
+	st.settingsCacheHeld = false
+	st.settingsCache = store.Settings{}
+	st.mu.Unlock()
+}
+
 func (st *appState) reopen(ctx context.Context) error {
 	st.mu.RLock()
 	db := st.store
@@ -343,6 +367,7 @@ func (st *appState) reopen(ctx context.Context) error {
 		cfg.Region = string(creds.Region)
 		_ = db.UpdateSettings(ctx, cfg)
 	}
+	st.cacheSettings(cfg)
 
 	eng.SetClient(client)
 	if client != nil {
@@ -447,6 +472,9 @@ func (st *appState) maybeEmitNotification(db *store.Store, tr store.Transfer) {
 	if prev, ok := st.notifiedStages[tr.ID]; ok && prev == tr.Stage {
 		st.mu.Unlock()
 		return
+	}
+	if len(st.notifiedStages) >= 256 {
+		st.notifiedStages = make(map[string]store.TransferStage, 256)
 	}
 	st.notifiedStages[tr.ID] = tr.Stage
 	st.mu.Unlock()

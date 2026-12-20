@@ -995,6 +995,64 @@ func TestTransferControlsPickerAndExperimentalRegionCapability(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdatePreservesExternallyUpdatedRegion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	vaultPath := filepath.Join(dir, "credentials.json")
+
+	cs := credstore.NewFileStore(vaultPath)
+	if _, err := cs.ImportCookies("session-id=140-111; ubid-main=130-222; at-main=Atza|tok", "us", credstore.HostOverrides{}); err != nil {
+		t.Fatalf("ImportCookies: %v", err)
+	}
+	svc, closeSvc, err := gui.Open(gui.Options{DBPath: dbPath, VaultPath: vaultPath, PollInterval: time.Hour})
+	if err != nil {
+		t.Fatalf("gui.Open: %v", err)
+	}
+	defer closeSvc()
+	if _, err := svc.Settings.Get(ctx); err != nil {
+		t.Fatalf("Settings.Get: %v", err)
+	}
+
+	external, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("external store.Open: %v", err)
+	}
+	cfg, err := external.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("external GetSettings: %v", err)
+	}
+	cfg.Region = "uk"
+	if err := external.UpdateSettings(ctx, cfg); err != nil {
+		t.Fatalf("external UpdateSettings: %v", err)
+	}
+	if err := external.Close(); err != nil {
+		t.Fatalf("external Close: %v", err)
+	}
+
+	notifications := false
+	if _, err := svc.Settings.Update(ctx, gui.SettingsInput{NotificationsEnabled: &notifications}); err != nil {
+		t.Fatalf("Settings.Update: %v", err)
+	}
+
+	verify, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("verify store.Open: %v", err)
+	}
+	defer func() { _ = verify.Close() }()
+	got, err := verify.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("verify GetSettings: %v", err)
+	}
+	if got.Region != "uk" {
+		t.Fatalf("Region = %q, want externally updated uk preserved", got.Region)
+	}
+	if got.NotificationsEnabled {
+		t.Fatal("NotificationsEnabled = true, want settings update applied")
+	}
+}
+
 func TestStartupReconciliationErrorSurfacedInTransferListAndNotification(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

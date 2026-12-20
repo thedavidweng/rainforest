@@ -144,51 +144,21 @@ func (a *Auth) Status(ctx context.Context) (*AuthStatus, error) {
 }
 
 func (a *Auth) ImportCookies(ctx context.Context, in ImportCookiesInput) (*AuthStatus, error) {
-	a.CancelLogin()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	cs, err := a.state.credVault()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := cs.ImportCookies(in.RawCookies, in.Region, credstore.HostOverrides{
-		DriveURL:     in.DriveURL,
-		UploadURL:    in.UploadURL,
-		ThumbnailURL: in.ThumbnailURL,
-	}); err != nil {
-		return nil, toError(err)
-	}
-	if err := a.state.reopen(ctx); err != nil {
-		return nil, err
-	}
-	status, err := a.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	a.state.emit(EventAuthChanged, *status)
-	return status, nil
+	return a.mutateVault(ctx, func(cs credstore.Store) error {
+		_, err := cs.ImportCookies(in.RawCookies, in.Region, credstore.HostOverrides{
+			DriveURL:     in.DriveURL,
+			UploadURL:    in.UploadURL,
+			ThumbnailURL: in.ThumbnailURL,
+		})
+		return err
+	})
 }
 
 func (a *Auth) ImportCookieFile(ctx context.Context, path, region string) (*AuthStatus, error) {
-	a.CancelLogin()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	cs, err := a.state.credVault()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := cs.ImportCookieFile(path, region, credstore.HostOverrides{}); err != nil {
-		return nil, toError(err)
-	}
-	if err := a.state.reopen(ctx); err != nil {
-		return nil, err
-	}
-	status, err := a.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	a.state.emit(EventAuthChanged, *status)
-	return status, nil
+	return a.mutateVault(ctx, func(cs credstore.Store) error {
+		_, err := cs.ImportCookieFile(path, region, credstore.HostOverrides{})
+		return err
+	})
 }
 
 func (a *Auth) PickAndImportCookieFile(ctx context.Context, region string) (*AuthStatus, error) {
@@ -207,6 +177,12 @@ func (a *Auth) PickAndImportCookieFile(ctx context.Context, region string) (*Aut
 }
 
 func (a *Auth) Logout(ctx context.Context) (*AuthStatus, error) {
+	return a.mutateVault(ctx, func(cs credstore.Store) error {
+		return cs.Clear()
+	})
+}
+
+func (a *Auth) mutateVault(ctx context.Context, mutate func(credstore.Store) error) (*AuthStatus, error) {
 	a.CancelLogin()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -214,7 +190,7 @@ func (a *Auth) Logout(ctx context.Context) (*AuthStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cs.Clear(); err != nil {
+	if err := mutate(cs); err != nil {
 		return nil, toError(err)
 	}
 	if err := a.state.reopen(ctx); err != nil {

@@ -221,20 +221,17 @@ func toError(err error) error {
 }
 
 func httpDetails(endpoint string, status int, reqID string) map[string]any {
-	var d map[string]any
+	if endpoint == "" && status <= 0 && reqID == "" {
+		return nil
+	}
+	d := make(map[string]any, 3)
 	if endpoint != "" {
-		d = map[string]any{"endpoint": aphotos.Redact(endpoint)}
+		d["endpoint"] = aphotos.Redact(endpoint)
 	}
 	if status > 0 {
-		if d == nil {
-			d = map[string]any{}
-		}
 		d["statusCode"] = status
 	}
 	if reqID != "" {
-		if d == nil {
-			d = map[string]any{}
-		}
 		d["requestId"] = aphotos.Redact(reqID)
 	}
 	return d

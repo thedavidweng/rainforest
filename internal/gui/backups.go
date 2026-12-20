@@ -144,6 +144,7 @@ func (b *Backups) SetAllStopped(ctx context.Context, stopped bool) error {
 	if err := eng.SetBackupsStopped(ctx, stopped); err != nil {
 		return toError(err)
 	}
+	b.state.invalidateSettingsCache()
 	return nil
 }
 

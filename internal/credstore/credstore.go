@@ -1,8 +1,6 @@
 package credstore
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,8 +39,12 @@ type Store interface {
 }
 
 type FileStore struct {
-	mu   sync.Mutex
-	path string
+	mu         sync.Mutex
+	path       string
+	cached     Credentials
+	cacheMtime int64
+	cacheSize  int64
+	cacheValid bool
 }
 
 func NewFileStore(path string) *FileStore {
@@ -128,6 +130,14 @@ func (s *FileStore) Load() (Credentials, error) {
 	if s.path == "" {
 		return Credentials{}, errors.New("credential vault path is not configured: persistent user data directory unavailable")
 	}
+	if s.cacheValid {
+		if info, err := os.Stat(s.path); err == nil && info.ModTime().UnixNano() == s.cacheMtime && info.Size() == s.cacheSize {
+			return cloneCredentials(s.cached), nil
+		}
+		s.cacheValid = false
+		s.cached = Credentials{}
+	}
+	before, beforeErr := os.Stat(s.path)
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -140,11 +150,22 @@ func (s *FileStore) Load() (Credentials, error) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return Credentials{}, fmt.Errorf("parse credential vault: %s", aphotos.Redact(err.Error()))
 	}
-	return ValidateAndNormalize(stored.Cookies, string(stored.Region), HostOverrides{
+	normalized, err := ValidateAndNormalize(stored.Cookies, string(stored.Region), HostOverrides{
 		DriveURL:     stored.DriveURL,
 		UploadURL:    stored.UploadURL,
 		ThumbnailURL: stored.ThumbnailURL,
 	})
+	if err != nil {
+		return Credentials{}, err
+	}
+	if after, statErr := os.Stat(s.path); statErr == nil && beforeErr == nil &&
+		before.ModTime().UnixNano() == after.ModTime().UnixNano() && before.Size() == after.Size() {
+		s.cached = cloneCredentials(normalized)
+		s.cacheMtime = after.ModTime().UnixNano()
+		s.cacheSize = after.Size()
+		s.cacheValid = true
+	}
+	return normalized, nil
 }
 
 func (s *FileStore) Save(creds Credentials) error {
@@ -159,6 +180,8 @@ func (s *FileStore) Save(creds Credentials) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cacheValid = false
+	s.cached = Credentials{}
 
 	if s.path == "" {
 		return errors.New("credential vault path is not configured: persistent user data directory unavailable")
@@ -220,14 +243,7 @@ func (s *FileStore) ImportCookies(rawInput, explicitRegion string, overrides Hos
 	if err != nil {
 		return Credentials{}, err
 	}
-	creds, err := ValidateAndNormalize(parsed, explicitRegion, overrides)
-	if err != nil {
-		return Credentials{}, err
-	}
-	if err := s.Save(creds); err != nil {
-		return Credentials{}, err
-	}
-	return creds, nil
+	return s.importParsedCookies(parsed, explicitRegion, overrides)
 }
 
 func (s *FileStore) ImportCookieFile(path, explicitRegion string, overrides HostOverrides) (Credentials, error) {
@@ -235,19 +251,14 @@ func (s *FileStore) ImportCookieFile(path, explicitRegion string, overrides Host
 	if err != nil {
 		return Credentials{}, err
 	}
-	creds, err := ValidateAndNormalize(parsed, explicitRegion, overrides)
-	if err != nil {
-		return Credentials{}, err
-	}
-	if err := s.Save(creds); err != nil {
-		return Credentials{}, err
-	}
-	return creds, nil
+	return s.importParsedCookies(parsed, explicitRegion, overrides)
 }
 
 func (s *FileStore) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cacheValid = false
+	s.cached = Credentials{}
 
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove credential vault: %w", err)
@@ -332,178 +343,6 @@ func ValidateAndNormalize(rawCookies map[string]string, explicitRegion string, o
 	}, nil
 }
 
-type browserCookieJSON struct {
-	Name   string `json:"name"`
-	Value  string `json:"value"`
-	Domain string `json:"domain"`
-}
-
-func ParseCookieFile(path string) (map[string]string, error) {
-	cleaned := strings.TrimSpace(path)
-	if cleaned == "" {
-		return nil, &aphotos.ConfigError{
-			Field:   "cookie_file",
-			Message: "cookie file path is required",
-		}
-	}
-	data, err := os.ReadFile(cleaned)
-	if err != nil {
-		return nil, &aphotos.ConfigError{
-			Field:   "cookie_file",
-			Message: fmt.Sprintf("read cookie file %s: %v", cleaned, err),
-			Cause:   err,
-		}
-	}
-	return ParseCookiesData(data)
-}
-
-func ParseCookiesData(data []byte) (map[string]string, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return nil, &aphotos.ConfigError{
-			Field:   "cookies",
-			Message: "cookie input is empty",
-		}
-	}
-
-	switch trimmed[0] {
-	case '[':
-		var arr []browserCookieJSON
-		if err := json.Unmarshal(trimmed, &arr); err != nil {
-			return nil, &aphotos.ConfigError{
-				Field:   "cookies",
-				Message: fmt.Sprintf("invalid JSON cookie array: %s", aphotos.Redact(err.Error())),
-				Cause:   err,
-			}
-		}
-		out := make(map[string]string, len(arr))
-		for _, item := range arr {
-			name := aphotos.CanonicalCookieKey(item.Name)
-			val := strings.TrimSpace(item.Value)
-			if name == "" || val == "" {
-				continue
-			}
-			out[name] = val
-		}
-		if len(out) == 0 {
-			return nil, &aphotos.ConfigError{
-				Field:   "cookies",
-				Message: "JSON cookie array contained no valid cookies",
-			}
-		}
-		return out, nil
-
-	case '{':
-		var m map[string]any
-		if err := json.Unmarshal(trimmed, &m); err != nil {
-			return nil, &aphotos.ConfigError{
-				Field:   "cookies",
-				Message: fmt.Sprintf("invalid JSON cookie map: %s", aphotos.Redact(err.Error())),
-				Cause:   err,
-			}
-		}
-		if rawCookies, ok := m["cookies"]; ok {
-			if subMap, ok := rawCookies.(map[string]any); ok {
-				m = subMap
-			}
-		}
-		out := make(map[string]string, len(m))
-		for k, v := range m {
-			strVal, ok := v.(string)
-			if !ok {
-				continue
-			}
-			name := aphotos.CanonicalCookieKey(k)
-			val := strings.TrimSpace(strVal)
-			if name == "" || val == "" {
-				continue
-			}
-			out[name] = val
-		}
-		if len(out) == 0 {
-			return nil, &aphotos.ConfigError{
-				Field:   "cookies",
-				Message: "JSON cookie map contained no valid cookies",
-			}
-		}
-		return out, nil
-	}
-
-	if cookies := parseNetscapeCookies(trimmed); len(cookies) > 0 {
-		return cookies, nil
-	}
-
-	if cookies := parseRawCookieHeader(string(trimmed)); len(cookies) > 0 {
-		return cookies, nil
-	}
-
-	return nil, &aphotos.ConfigError{
-		Field:   "cookies",
-		Message: "unrecognized cookie format (expected Netscape cookies.txt, JSON array/map, or Cookie header)",
-	}
-}
-
-func parseNetscapeCookies(data []byte) map[string]string {
-	out := make(map[string]string)
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		if after, ok := strings.CutPrefix(line, "#HttpOnly_"); ok {
-			line = after
-		} else if strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		if len(fields) < 7 {
-			fields = strings.Fields(line)
-			if len(fields) < 7 {
-				continue
-			}
-		}
-		name := aphotos.CanonicalCookieKey(fields[5])
-		val := strings.TrimSpace(fields[6])
-		if name != "" && val != "" {
-			out[name] = val
-		}
-	}
-	return out
-}
-
-func parseRawCookieHeader(raw string) map[string]string {
-	out := make(map[string]string)
-	lines := strings.SplitSeq(raw, "\n")
-	for line := range lines {
-		l := strings.TrimSpace(line)
-		if l == "" || strings.HasPrefix(l, "#") {
-			continue
-		}
-		if len(l) >= 7 && strings.EqualFold(l[:7], "cookie:") {
-			l = strings.TrimSpace(l[7:])
-		}
-		parts := strings.SplitSeq(l, ";")
-		for part := range parts {
-			kv := strings.TrimSpace(part)
-			if kv == "" {
-				continue
-			}
-			eqIdx := strings.IndexByte(kv, '=')
-			if eqIdx <= 0 {
-				continue
-			}
-			k := aphotos.CanonicalCookieKey(kv[:eqIdx])
-			v := strings.TrimSpace(kv[eqIdx+1:])
-			v = strings.Trim(v, `"`)
-			if k != "" && v != "" && !strings.ContainsAny(k, " \t") {
-				out[k] = v
-			}
-		}
-	}
-	return out
-}
-
 func redactError(err error) error {
 	if err == nil {
 		return nil
@@ -515,4 +354,15 @@ func redactError(err error) error {
 		}
 	}
 	return errors.New(aphotos.Redact(err.Error()))
+}
+
+func cloneCredentials(in Credentials) Credentials {
+	out := in
+	if in.Cookies != nil {
+		out.Cookies = make(map[string]string, len(in.Cookies))
+		for k, v := range in.Cookies {
+			out.Cookies[k] = v
+		}
+	}
+	return out
 }

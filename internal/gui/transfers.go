@@ -168,46 +168,30 @@ func (t *Transfers) GetItems(ctx context.Context, transferID string) ([]Transfer
 }
 
 func (t *Transfers) Pause(ctx context.Context, transferID string) (*TransferDTO, error) {
-	_, eng, err := t.state.deps()
-	if err != nil {
-		return nil, err
-	}
-	id := strings.TrimSpace(transferID)
-	if err := eng.PauseTransfer(ctx, id); err != nil {
-		return nil, toError(err)
-	}
-	tr, err := eng.GetTransfer(ctx, id)
-	if err != nil {
-		return nil, toError(err)
-	}
-	dto := toTransferDTO(tr)
-	return &dto, nil
+	return t.transitionTransfer(ctx, transferID, func(ctx context.Context, eng *engine.Engine, id string) error {
+		return eng.PauseTransfer(ctx, id)
+	})
 }
 
 func (t *Transfers) Resume(ctx context.Context, transferID string) (*TransferDTO, error) {
-	_, eng, err := t.state.deps()
-	if err != nil {
-		return nil, err
-	}
-	id := strings.TrimSpace(transferID)
-	if err := eng.ResumeTransfer(ctx, id); err != nil {
-		return nil, toError(err)
-	}
-	tr, err := eng.GetTransfer(ctx, id)
-	if err != nil {
-		return nil, toError(err)
-	}
-	dto := toTransferDTO(tr)
-	return &dto, nil
+	return t.transitionTransfer(ctx, transferID, func(ctx context.Context, eng *engine.Engine, id string) error {
+		return eng.ResumeTransfer(ctx, id)
+	})
 }
 
 func (t *Transfers) Cancel(ctx context.Context, transferID string) (*TransferDTO, error) {
+	return t.transitionTransfer(ctx, transferID, func(ctx context.Context, eng *engine.Engine, id string) error {
+		return eng.CancelTransfer(ctx, id)
+	})
+}
+
+func (t *Transfers) transitionTransfer(ctx context.Context, transferID string, transition func(context.Context, *engine.Engine, string) error) (*TransferDTO, error) {
 	_, eng, err := t.state.deps()
 	if err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(transferID)
-	if err := eng.CancelTransfer(ctx, id); err != nil {
+	if err := transition(ctx, eng, id); err != nil {
 		return nil, toError(err)
 	}
 	tr, err := eng.GetTransfer(ctx, id)
@@ -318,7 +302,7 @@ func toTransferDTO(tr store.Transfer) TransferDTO {
 		ItemsUnconfirmed: tr.ItemsUnconfirmed,
 		ItemsTotal:       tr.ItemsTotal,
 		ErrorCode:        tr.ErrorCode,
-		ErrorMessage:     aphotos.Redact(tr.ErrorMessage),
+		ErrorMessage:     redactNonEmpty(tr.ErrorMessage),
 		CreatedAt:        formatTimeISO(tr.CreatedAt),
 		UpdatedAt:        formatTimeISO(tr.UpdatedAt),
 		FinishedAt:       formatOptionalTimeISO(tr.FinishedAt),
@@ -337,7 +321,7 @@ func toTransferItemDTO(it store.TransferItem) TransferItemDTO {
 		RemoteNodeID: it.RemoteNodeID,
 		Status:       string(it.Status),
 		BytesDone:    it.BytesDone,
-		ErrorMessage: aphotos.Redact(it.ErrorMessage),
+		ErrorMessage: redactNonEmpty(it.ErrorMessage),
 		UpdatedAt:    formatTimeISO(it.UpdatedAt),
 	}
 }
@@ -424,4 +408,11 @@ func toFolderRefDTOs(in []engine.FolderRef) []FolderRefDTO {
 		out = append(out, FolderRefDTO{ID: f.ID, Name: f.Name})
 	}
 	return out
+}
+
+func redactNonEmpty(s string) string {
+	if s == "" {
+		return ""
+	}
+	return aphotos.Redact(s)
 }
