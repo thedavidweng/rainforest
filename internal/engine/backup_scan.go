@@ -1,0 +1,490 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/thedavidweng/amazon-photos/pkg/aphotos"
+	"github.com/thedavidweng/rainforest/internal/store"
+)
+
+type backupCandidate struct {
+	relPath       string
+	absPath       string
+	name          string
+	mediaType     store.MediaType
+	size          int64
+	mtimeNs       int64
+	reconcileOnly bool
+	prevMD5       string
+	remoteNodeID  string
+	existingItem  *store.TransferItem
+}
+
+func (e *Engine) ScanNow(ctx context.Context, ruleID string) (*store.Transfer, error) {
+	st := e.Store()
+	if st == nil {
+		return nil, store.ErrNotFound
+	}
+
+	e.scanMu.Lock()
+	if _, busy := e.scanning[ruleID]; busy {
+		e.scanMu.Unlock()
+		return nil, nil
+	}
+	e.scanning[ruleID] = ""
+	e.scanMu.Unlock()
+	reserved := true
+	defer func() {
+		if reserved {
+			e.scanMu.Lock()
+			delete(e.scanning, ruleID)
+			e.scanMu.Unlock()
+		}
+	}()
+
+	rule, err := st.GetBackupRule(ctx, ruleID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	rootInfo, statErr := os.Stat(rule.LocalPath)
+	if statErr != nil || !rootInfo.IsDir() {
+		errMsg := "backup source folder is unavailable or disconnected"
+		if statErr != nil {
+			errMsg = formatErrMsg(statErr)
+		}
+		_ = st.SetBackupRuleStatus(ctx, rule.ID, store.BackupStatusSourceUnavailable, errMsg, &now)
+		if updated, gErr := st.GetBackupRule(ctx, rule.ID); gErr == nil {
+			e.emitBackupStatus(updated)
+		}
+		return nil, fmt.Errorf("backup source unavailable: %s", errMsg)
+	}
+
+	client := e.Client()
+	destination := e.probeDestination(ctx, client, rule.DestinationNodeID)
+	probeErr := destination.requireReadable()
+	if probeErr == nil {
+		probeErr = e.bindDestination(ctx, "backup:"+rule.ID, destination)
+	}
+	if probeErr != nil {
+		_ = st.SetBackupRuleStatus(ctx, rule.ID, store.BackupStatusError, formatErrMsg(probeErr), &now)
+		if updated, err := st.GetBackupRule(ctx, rule.ID); err == nil {
+			e.emitBackupStatus(updated)
+		}
+		return nil, probeErr
+	}
+
+	_ = st.SetBackupRuleStatus(ctx, rule.ID, store.BackupStatusScanning, "", nil)
+	if scanningRule, gErr := st.GetBackupRule(ctx, rule.ID); gErr == nil {
+		e.emitBackupStatus(scanningRule)
+	}
+
+	trackedList, err := st.ListTrackedFiles(ctx, rule.ID)
+	if err != nil {
+		_ = st.SetBackupRuleStatus(ctx, rule.ID, store.BackupStatusError, formatErrMsg(err), &now)
+		return nil, err
+	}
+	trackedByRel := make(map[string]store.TrackedFile, len(trackedList))
+	for i := range trackedList {
+		tf := trackedList[i]
+		trackedByRel[tf.RelPath] = tf
+	}
+
+	var openUnconfirmedByPath map[string]store.TransferItem
+	if reconTransfers, rErr := st.ListTransfersNeedingReconciliation(ctx); rErr == nil {
+		for i := range reconTransfers {
+			rt := &reconTransfers[i]
+			if rt.Kind != store.TransferKindBackup || rt.DestNodeID != rule.DestinationNodeID {
+				continue
+			}
+			if err := e.bindDestination(ctx, "transfer:"+rt.ID, destination); err != nil {
+				continue
+			}
+			if rItems, liErr := st.ListTransferItems(ctx, rt.ID); liErr == nil {
+				for j := range rItems {
+					it := rItems[j]
+					if it.Status == store.ItemStatusUnconfirmed && strings.TrimSpace(it.LocalPath) != "" {
+						if openUnconfirmedByPath == nil {
+							openUnconfirmedByPath = make(map[string]store.TransferItem)
+						}
+						openUnconfirmedByPath[it.LocalPath] = it
+					}
+				}
+			}
+		}
+	}
+
+	var candidates []backupCandidate
+	for i := range trackedList {
+		tf := &trackedList[i]
+		if tf.Status == store.ItemStatusAlbumPending && tf.RemoteNodeID != "" {
+			mt, _ := ClassifyMediaFile(tf.RelPath)
+			candidates = append(candidates, backupCandidate{absPath: tf.AbsPath, relPath: tf.RelPath, name: filepath.Base(tf.RelPath), size: tf.Size, mtimeNs: tf.MtimeNs, prevMD5: tf.MD5, mediaType: mt, remoteNodeID: tf.RemoteNodeID})
+		}
+	}
+	var scanWarnings []string
+	walkErr := filepath.WalkDir(rule.LocalPath, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			if p == rule.LocalPath {
+				return wErr
+			}
+			if !errors.Is(wErr, os.ErrNotExist) {
+				scanWarnings = append(scanWarnings, fmt.Sprintf("%s: %s", filepath.Base(p), formatErrMsg(wErr)))
+			}
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != rule.LocalPath && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") || !d.Type().IsRegular() {
+			return nil
+		}
+		mt, supported := ClassifyMediaFile(d.Name())
+		if !supported || (!rule.IncludeVideos && mt == store.MediaTypeVideo) {
+			return nil
+		}
+
+		info, iErr := d.Info()
+		if iErr != nil {
+			if !errors.Is(iErr, os.ErrNotExist) {
+				scanWarnings = append(scanWarnings, fmt.Sprintf("%s: %s", d.Name(), formatErrMsg(iErr)))
+			}
+			return nil
+		}
+		rel, rErr := filepath.Rel(rule.LocalPath, p)
+		if rErr != nil {
+			scanWarnings = append(scanWarnings, fmt.Sprintf("%s: %s", d.Name(), formatErrMsg(rErr)))
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+
+		size := info.Size()
+		mtimeNs := info.ModTime().UnixNano()
+		var reconcileOnly bool
+		var prevMD5 string
+		var existingItem *store.TransferItem
+		if prev, ok := trackedByRel[rel]; ok {
+			if prev.Status == store.ItemStatusConfirmed && prev.Size == size && prev.MtimeNs == mtimeNs {
+				return nil
+			}
+			if prev.Status == store.ItemStatusAlbumPending && prev.RemoteNodeID != "" {
+				return nil
+			}
+			if prev.Status == store.ItemStatusUnconfirmed {
+				reconcileOnly = true
+				prevMD5 = prev.MD5
+				if ex, found := openUnconfirmedByPath[p]; found {
+					cp := ex
+					existingItem = &cp
+				}
+			}
+		}
+
+		candidates = append(candidates, backupCandidate{
+			relPath:       rel,
+			absPath:       p,
+			name:          d.Name(),
+			mediaType:     mt,
+			size:          size,
+			mtimeNs:       mtimeNs,
+			reconcileOnly: reconcileOnly,
+			prevMD5:       prevMD5,
+			existingItem:  existingItem,
+		})
+		return nil
+	})
+	if walkErr != nil {
+		status := store.BackupStatusError
+		if _, sErr := os.Stat(rule.LocalPath); sErr != nil {
+			status = store.BackupStatusSourceUnavailable
+		}
+		_ = st.SetBackupRuleStatus(ctx, rule.ID, status, formatErrMsg(walkErr), &now)
+		if updated, gErr := st.GetBackupRule(ctx, rule.ID); gErr == nil {
+			e.emitBackupStatus(updated)
+		}
+		return nil, walkErr
+	}
+
+	var uploadCandidates []backupCandidate
+	var reconcileCandidates []backupCandidate
+	for i := range candidates {
+		c := candidates[i]
+		if c.reconcileOnly {
+			reconcileCandidates = append(reconcileCandidates, c)
+		} else {
+			uploadCandidates = append(uploadCandidates, c)
+		}
+	}
+
+	if len(reconcileCandidates) > 0 {
+		affectedTransfers := map[string]bool{}
+		for i := range reconcileCandidates {
+			rc := &reconcileCandidates[i]
+			probeItem := store.TransferItem{
+				LocalPath: rc.absPath,
+				Name:      rc.name,
+				Size:      rc.size,
+				MD5:       rc.prevMD5,
+				RemoteDir: backupRemoteDir(rule, destination, rc.relPath),
+			}
+			node, fErr := findExistingInDestination(ctx, client, destination, probeItem)
+			if fErr == nil && node != nil && strings.TrimSpace(node.ID) != "" {
+				verifiedMD5 := rc.prevMD5
+				if node.ContentProperties != nil && strings.TrimSpace(node.ContentProperties.MD5) != "" {
+					verifiedMD5 = strings.ToLower(strings.TrimSpace(node.ContentProperties.MD5))
+				}
+				syncedAt := time.Now().UTC()
+				_ = st.UpsertTrackedFile(ctx, store.TrackedFile{
+					BackupRuleID: rule.ID,
+					RelPath:      rc.relPath,
+					AbsPath:      rc.absPath,
+					Size:         rc.size,
+					MtimeNs:      rc.mtimeNs,
+					MD5:          verifiedMD5,
+					RemoteNodeID: node.ID,
+					Status:       reconciledStatus(destination),
+					LastSyncedAt: syncedAt,
+				})
+				if rc.existingItem != nil {
+					rc.existingItem.Status = reconciledStatus(destination)
+					rc.existingItem.RemoteNodeID = node.ID
+					rc.existingItem.MD5 = verifiedMD5
+					rc.existingItem.BytesDone = rc.existingItem.Size
+					rc.existingItem.ErrorMessage = ""
+					rc.existingItem.UpdatedAt = syncedAt
+					_ = st.UpdateTransferItem(ctx, *rc.existingItem)
+					affectedTransfers[rc.existingItem.TransferID] = true
+				}
+				continue
+			}
+			if fErr != nil {
+				scanWarnings = append(scanWarnings, rc.name+": "+formatErrMsg(fErr))
+				continue
+			}
+			scanWarnings = append(scanWarnings, fmt.Sprintf("%s: awaiting upload confirmation (will not auto-replay without manual retry)", rc.name))
+		}
+		for transferID := range affectedTransfers {
+			if updTr, uErr := e.recomputeAndSeed(ctx, st, transferID, ""); uErr == nil {
+				e.emitTransferStage(updTr)
+			}
+		}
+	}
+
+	candidates = uploadCandidates
+
+	if len(candidates) == 0 {
+		scanDone := time.Now().UTC()
+		if len(scanWarnings) > 0 {
+			warnMsg := strings.Join(scanWarnings, "; ")
+			_ = st.SetBackupRuleStatus(ctx, rule.ID, store.BackupStatusError, warnMsg, &scanDone)
+			if updated, gErr := st.GetBackupRule(ctx, rule.ID); gErr == nil {
+				e.emitBackupStatus(updated)
+			}
+			return nil, fmt.Errorf("backup scan incomplete: %s", warnMsg)
+		}
+		finalStatus := store.BackupStatusActive
+		if rule.Paused {
+			finalStatus = store.BackupStatusPaused
+		}
+		_ = st.SetBackupRuleStatus(ctx, rule.ID, finalStatus, "", &scanDone)
+		if updated, gErr := st.GetBackupRule(ctx, rule.ID); gErr == nil {
+			e.emitBackupStatus(updated)
+		}
+		return nil, nil
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].relPath < candidates[j].relPath
+	})
+
+	trID := uuid.NewString()
+	var totalBytes int64
+	items := make([]store.TransferItem, 0, len(candidates))
+	for i := range candidates {
+		c := candidates[i]
+		totalBytes += c.size
+		items = append(items, store.TransferItem{
+			ID:           uuid.NewString(),
+			TransferID:   trID,
+			LocalPath:    c.absPath,
+			Name:         c.name,
+			MediaType:    c.mediaType,
+			Size:         c.size,
+			MD5:          c.prevMD5,
+			RemoteDir:    backupRemoteDir(rule, destination, c.relPath),
+			RemoteNodeID: c.remoteNodeID,
+			Status:       store.ItemStatusQueued,
+			UpdatedAt:    now,
+		})
+	}
+	tr, err := st.CreateTransfer(ctx, store.Transfer{
+		ID:             trID,
+		Kind:           store.TransferKindBackup,
+		Stage:          store.StageRunning,
+		SourceSummary:  fmt.Sprintf("Backup %s (%d items)", filepath.Base(rule.LocalPath), len(items)),
+		DestNodeID:     rule.DestinationNodeID,
+		ConflictPolicy: rule.ConflictPolicy,
+		BytesTotal:     totalBytes,
+		ItemsTotal:     len(items),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}, items)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.bindDestination(ctx, "transfer:"+tr.ID, destination); err != nil {
+		return nil, err
+	}
+	e.emitTransferStage(tr)
+	e.scanMu.Lock()
+	e.scanning[ruleID] = tr.ID
+	e.scanMu.Unlock()
+
+	runCtx, cancel := context.WithCancel(ctx)
+	ctrl := newTransferControl(cancel)
+	e.activeMu.Lock()
+	e.active[tr.ID] = ctrl
+	e.activeMu.Unlock()
+	defer func() {
+		e.activeMu.Lock()
+		delete(e.active, tr.ID)
+		e.activeMu.Unlock()
+		cancel()
+	}()
+
+	if cfg, sErr := st.GetSettings(runCtx); sErr == nil {
+		e.backupsStopped.Store(cfg.BackupsStopped)
+	}
+	e.seedLive(tr, items)
+
+	workerCount := resolveWorkerCount(runCtx, st, len(candidates))
+
+	indexes := make([]int, len(candidates))
+	for i := range candidates {
+		indexes[i] = i
+	}
+
+	var errMu sync.Mutex
+	var lastRuleErr string
+	if len(scanWarnings) > 0 {
+		lastRuleErr = strings.Join(scanWarnings, "; ")
+	}
+	runWorkerPool(runCtx, ctrl, workerCount, indexes, func(idx int) bool {
+		if e.backupsStopped.Load() {
+			cancel()
+			return false
+		}
+		item := items[idx]
+		prevStatus, prevBytes := item.Status, item.BytesDone
+		itemErr, updatedItem := e.processSingleBackupItem(runCtx, st, client, destination, rule, tr, candidates[idx], item)
+		e.completeTransferItem(st, tr.ID, prevStatus, prevBytes, updatedItem)
+		if itemErr != "" {
+			errMu.Lock()
+			if lastRuleErr == "" {
+				lastRuleErr = itemErr
+			}
+			errMu.Unlock()
+		}
+		return true
+	})
+
+	bgCtx := context.Background()
+	if errors.Is(runCtx.Err(), context.Canceled) {
+		_, _ = st.BulkUpdateTransferItemStatus(bgCtx, tr.ID,
+			[]store.ItemStatus{store.ItemStatusQueued, store.ItemStatusRunning},
+			store.ItemStatusCancelled, "cancelled", false)
+	}
+
+	finalTr, _ := e.recomputeAndSeed(bgCtx, st, tr.ID, "")
+	e.emitTransferStage(finalTr)
+	scanDone := time.Now().UTC()
+	if lastRuleErr == "" && (finalTr.Stage == store.StageFailed || finalTr.Stage == store.StagePartial || finalTr.Stage == store.StageUnconfirmed) {
+		lastRuleErr = finalTr.ErrorMessage
+		if lastRuleErr == "" {
+			lastRuleErr = fmt.Sprintf("backup transfer finished in stage %s", finalTr.Stage)
+		}
+	}
+	finalRuleStatus := store.BackupStatusActive
+	if rule.Paused {
+		finalRuleStatus = store.BackupStatusPaused
+	} else if lastRuleErr != "" {
+		finalRuleStatus = store.BackupStatusError
+	}
+	e.scanMu.Lock()
+	_ = st.SetBackupRuleStatus(ctx, rule.ID, finalRuleStatus, lastRuleErr, &scanDone)
+	delete(e.scanning, ruleID)
+	reserved = false
+	e.scanMu.Unlock()
+	if updated, gErr := st.GetBackupRule(ctx, rule.ID); gErr == nil {
+		e.emitBackupStatus(updated)
+	}
+	if len(scanWarnings) > 0 {
+		return &finalTr, fmt.Errorf("backup scan completed with errors: %s", strings.Join(scanWarnings, "; "))
+	}
+	return &finalTr, nil
+}
+
+func (e *Engine) processSingleBackupItem(
+	ctx context.Context,
+	st *store.Store,
+	client *aphotos.Client,
+	destination DestinationCapability,
+	rule store.BackupRule,
+	tr store.Transfer,
+	c backupCandidate,
+	item store.TransferItem,
+) (string, store.TransferItem) {
+	bgCtx := context.Background()
+	var preStat *uploadItemStat
+	if item.RemoteNodeID == "" {
+		statBefore, sErr := os.Stat(c.absPath)
+		if sErr != nil {
+			item.Status = store.ItemStatusSkipped
+			item.ErrorMessage = formatErrMsg(sErr)
+			persistItem(st, item)
+			return "", item
+		}
+		sizeBefore := statBefore.Size()
+		mtimeBefore := statBefore.ModTime().UnixNano()
+		if sizeBefore != c.size || mtimeBefore != c.mtimeNs {
+			item.Status = store.ItemStatusSkipped
+			item.ErrorMessage = errFileModifiedMidFlight.Error()
+			persistItem(st, item)
+			return "", item
+		}
+		preStat = &uploadItemStat{size: sizeBefore, mtimeNs: mtimeBefore}
+	}
+	tracked := store.TrackedFile{BackupRuleID: rule.ID, RelPath: c.relPath, AbsPath: c.absPath, Size: c.size, MtimeNs: c.mtimeNs}
+	updated := e.processSingleUploadItem(ctx, st, client, destination, tr, item, c.reconcileOnly, &tracked, preStat)
+	if err := st.UpsertTrackedFile(bgCtx, store.TrackedFile{
+		BackupRuleID: rule.ID, RelPath: c.relPath, AbsPath: c.absPath, Size: c.size, MtimeNs: c.mtimeNs,
+		MD5: updated.MD5, RemoteNodeID: updated.RemoteNodeID, Status: updated.Status, LastSyncedAt: updated.UpdatedAt,
+	}); err != nil {
+		return formatErrMsg(err), updated
+	}
+	return updated.ErrorMessage, updated
+}
+
+func backupRemoteDir(rule store.BackupRule, d DestinationCapability, relPath string) string {
+	if !rule.KeepFolderStructure || !d.StructureSupported {
+		return ""
+	}
+	return remoteDirFromLocalRel(relPath)
+}

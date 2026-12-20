@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -198,5 +199,23 @@ func TestMixedOutcomeCountsMatchFullRecompute(t *testing.T) {
 	}
 	if eng.lookupLive(trID) != nil {
 		t.Fatalf("live entry for terminal transfer %s was not pruned", trID)
+	}
+}
+
+func BenchmarkComputeFileMD5(b *testing.B) {
+	dir := b.TempDir()
+	path := filepath.Join(dir, "big.bin")
+	data := make([]byte, 8<<20)
+	for i := range data {
+		data[i] = byte(i * 31)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		b.Fatalf("WriteFile: %v", err)
+	}
+	b.ResetTimer()
+	for range b.N {
+		if _, err := computeFileMD5(path); err != nil {
+			b.Fatalf("computeFileMD5: %v", err)
+		}
 	}
 }

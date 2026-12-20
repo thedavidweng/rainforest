@@ -317,35 +317,14 @@ func (e *Engine) executeDownloadTransfer(ctx context.Context, transferID string,
 	if err != nil {
 		return
 	}
-	if !ctrl.isPaused() && tr.Stage != store.StagePaused {
-		tr.Stage = store.StageRunning
-		tr.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransfer(ctx, tr)
-		e.emitTransferStage(tr)
-	}
 
-	items, err := st.ListTransferItems(ctx, transferID)
-	if err != nil {
-		return
-	}
-	e.seedLive(tr, items)
-
-	workerCount := resolveWorkerCount(ctx, st, len(items))
-
-	var indexes []int
-	for i := range items {
-		if items[i].Status == store.ItemStatusQueued {
-			indexes = append(indexes, i)
-		}
-	}
-
-	runWorkerPool(ctx, ctrl, workerCount, indexes, func(idx int) bool {
-		item := items[idx]
-		prevStatus, prevBytes := item.Status, item.BytesDone
-		item = e.processSingleDownloadItem(ctx, st, tr, item)
-		e.completeTransferItem(st, transferID, prevStatus, prevBytes, item)
-		return true
-	})
+	e.executeTransferItems(ctx, st, transferID, ctrl,
+		func(it store.TransferItem) bool {
+			return it.Status == store.ItemStatusQueued
+		},
+		func(item store.TransferItem) store.TransferItem {
+			return e.processSingleDownloadItem(ctx, st, tr, item)
+		})
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
@@ -393,14 +372,12 @@ func (e *Engine) processSingleDownloadItem(
 				}
 				item.BytesDone = item.Size
 				item.ErrorMessage = ""
-				item.UpdatedAt = time.Now().UTC()
-				_ = st.UpdateTransferItem(context.Background(), item)
+				persistItem(st, item)
 				return item
 			case aphotos.ConflictFail:
 				item.Status = store.ItemStatusFailed
 				item.ErrorMessage = fmt.Sprintf("local file already exists: %s", fileName)
-				item.UpdatedAt = time.Now().UTC()
-				_ = st.UpdateTransferItem(context.Background(), item)
+				persistItem(st, item)
 				return item
 			case aphotos.ConflictRename:
 				fileName = disambiguateLocalFileName(tr.DestLocalDir, fileName)
@@ -462,8 +439,7 @@ func (e *Engine) processSingleDownloadItem(
 		}
 	}
 
-	item.UpdatedAt = time.Now().UTC()
-	_ = st.UpdateTransferItem(context.Background(), item)
+	persistItem(st, item)
 	return item
 }
 

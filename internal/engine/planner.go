@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/thedavidweng/amazon-photos/pkg/aphotos"
 	"github.com/thedavidweng/rainforest/internal/store"
@@ -130,8 +131,6 @@ func (e *Engine) PlanUpload(ctx context.Context, paths []string, opts PlanOption
 	var items []PlanItem
 	var photoCount, videoCount, skipped int
 	var totalBytes int64
-	thumbsGenerated := 0
-
 	for _, rawPath := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -159,10 +158,7 @@ func (e *Engine) PlanUpload(ctx context.Context, paths []string, opts PlanOption
 				skipped++
 				continue
 			}
-			it := e.buildPlanItem(absPath, info, mt, opts.IncludePreviews && thumbsGenerated < maxPlanPreviewThumbs)
-			if len(it.Thumbnail) > 0 {
-				thumbsGenerated++
-			}
+			it := e.buildPlanItem(absPath, info, mt)
 			items = append(items, it)
 			totalBytes += info.Size()
 			if mt == store.MediaTypePhoto {
@@ -207,11 +203,8 @@ func (e *Engine) PlanUpload(ctx context.Context, paths []string, opts PlanOption
 			if iErr != nil {
 				return iErr
 			}
-			it := e.buildPlanItem(p, fInfo, mt, opts.IncludePreviews && thumbsGenerated < maxPlanPreviewThumbs)
+			it := e.buildPlanItem(p, fInfo, mt)
 			it.RemoteDir = mirroredRemoteDir(absPath, p)
-			if len(it.Thumbnail) > 0 {
-				thumbsGenerated++
-			}
 			items = append(items, it)
 			totalBytes += fInfo.Size()
 			if mt == store.MediaTypePhoto {
@@ -229,6 +222,10 @@ func (e *Engine) PlanUpload(ctx context.Context, paths []string, opts PlanOption
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].LocalPath < items[j].LocalPath
 	})
+
+	if opts.IncludePreviews {
+		e.decodePlanPreviews(ctx, items)
+	}
 
 	destCap := e.ProbeDestination(ctx, opts.DestinationNodeID)
 	keepStructure := hasDirectory
@@ -267,24 +264,52 @@ func summarizePaths(paths []string, itemCount int) string {
 	return fmt.Sprintf("%d selected paths (%d items)", len(paths), itemCount)
 }
 
-func (e *Engine) buildPlanItem(absPath string, info os.FileInfo, mt store.MediaType, wantPreview bool) PlanItem {
-	item := PlanItem{
+func (e *Engine) decodePlanPreviews(ctx context.Context, items []PlanItem) {
+	var idxs []int
+	for i := range items {
+		if len(idxs) >= maxPlanPreviewThumbs {
+			break
+		}
+		if items[i].MediaType == store.MediaTypePhoto {
+			idxs = append(idxs, i)
+		}
+	}
+	workers := min(4, len(idxs))
+	if workers == 0 {
+		return
+	}
+	idxCh := make(chan int, len(idxs))
+	for _, i := range idxs {
+		idxCh <- i
+	}
+	close(idxCh)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range idxCh {
+				if ctx.Err() != nil {
+					return
+				}
+				thumb, err := e.LocalThumbnail(items[i].LocalPath)
+				if err != nil {
+					continue
+				}
+				items[i].Width = thumb.Width
+				items[i].Height = thumb.Height
+				items[i].Thumbnail = thumb.Data
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (e *Engine) buildPlanItem(absPath string, info os.FileInfo, mt store.MediaType) PlanItem {
+	return PlanItem{
 		LocalPath: absPath,
 		Name:      info.Name(),
 		MediaType: mt,
 		Size:      info.Size(),
 	}
-	if !wantPreview || mt != store.MediaTypePhoto {
-		return item
-	}
-	thumb, err := e.LocalThumbnail(absPath)
-	if err != nil {
-		return item
-	}
-	item.Width = thumb.Width
-	item.Height = thumb.Height
-	item.Thumbnail = thumb.Data
-	return item
 }
 
 func mirroredRemoteDir(selectedRoot, filePath string) string {
@@ -302,6 +327,11 @@ func mirroredRemoteDir(selectedRoot, filePath string) string {
 	return strings.Join(parts, "/")
 }
 
+var md5BufPool = sync.Pool{New: func() any {
+	b := make([]byte, 128*1024)
+	return &b
+}}
+
 func computeFileMD5(path string) (string, error) {
 	infoBefore, err := os.Stat(path)
 	if err != nil {
@@ -314,7 +344,9 @@ func computeFileMD5(path string) (string, error) {
 	defer func() { _ = f.Close() }()
 
 	h := md5.New()
-	n, err := io.Copy(h, f)
+	bufp, _ := md5BufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(h, f, *bufp)
+	md5BufPool.Put(bufp)
 	if err != nil {
 		return "", err
 	}

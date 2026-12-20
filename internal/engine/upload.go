@@ -219,19 +219,9 @@ func (e *Engine) CancelTransfer(ctx context.Context, transferID string) error {
 		ctrl.cancel()
 	}
 
-	items, err := st.ListTransferItems(ctx, transferID)
-	if err == nil {
-		now := time.Now().UTC()
-		for i := range items {
-			it := &items[i]
-			if it.Status == store.ItemStatusQueued || it.Status == store.ItemStatusRunning {
-				it.Status = store.ItemStatusCancelled
-				it.ErrorMessage = "cancelled by user"
-				it.UpdatedAt = now
-				_ = st.UpdateTransferItem(ctx, *it)
-			}
-		}
-	}
+	_, _ = st.BulkUpdateTransferItemStatus(ctx, transferID,
+		[]store.ItemStatus{store.ItemStatusQueued, store.ItemStatusRunning},
+		store.ItemStatusCancelled, "cancelled by user", false)
 
 	updated, err := e.recomputeAndSeed(ctx, st, transferID, store.StageCancelled)
 	if err != nil {
@@ -272,22 +262,20 @@ func (e *Engine) RetryTransfer(ctx context.Context, transferID string) (*store.T
 	}
 
 	now := time.Now().UTC()
-	hasRetryable := false
+	retryable := make(map[string]struct{})
 	for i := range items {
-		it := &items[i]
-		if it.Status == store.ItemStatusAlbumPending || it.Status == store.ItemStatusFailed || it.Status == store.ItemStatusCancelled || it.Status == store.ItemStatusUnconfirmed || it.Status == store.ItemStatusQueued {
-			it.Status = store.ItemStatusQueued
-			it.ErrorMessage = ""
-			it.BytesDone = 0
-			it.UpdatedAt = now
-			if err := st.UpdateTransferItem(ctx, *it); err != nil {
-				return nil, err
-			}
-			hasRetryable = true
+		switch items[i].Status {
+		case store.ItemStatusAlbumPending, store.ItemStatusFailed, store.ItemStatusCancelled, store.ItemStatusUnconfirmed, store.ItemStatusQueued:
+			retryable[items[i].ID] = struct{}{}
 		}
 	}
-	if !hasRetryable {
+	if len(retryable) == 0 {
 		return &tr, nil
+	}
+	if _, err := st.BulkUpdateTransferItemStatus(ctx, transferID,
+		[]store.ItemStatus{store.ItemStatusAlbumPending, store.ItemStatusFailed, store.ItemStatusCancelled, store.ItemStatusUnconfirmed, store.ItemStatusQueued},
+		store.ItemStatusQueued, "", true); err != nil {
+		return nil, err
 	}
 
 	tr.Stage = store.StageQueued
@@ -323,12 +311,6 @@ func (e *Engine) executeUploadTransfer(ctx context.Context, transferID string, c
 	if err != nil {
 		return
 	}
-	if !ctrl.isPaused() && tr.Stage != store.StagePaused {
-		tr.Stage = store.StageRunning
-		tr.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransfer(ctx, tr)
-		e.emitTransferStage(tr)
-	}
 
 	client := e.Client()
 	destination := e.probeDestination(ctx, client, tr.DestNodeID)
@@ -339,34 +321,17 @@ func (e *Engine) executeUploadTransfer(ctx context.Context, transferID string, c
 	if probeErr != nil {
 		tr.Stage = store.StageFailed
 		tr.ErrorMessage = formatErrMsg(probeErr)
-		tr.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransfer(context.Background(), tr)
-		e.emitTransferStage(tr)
+		e.setStatusAndEmit(context.Background(), st, tr, store.StageFailed)
 		return
 	}
 
-	items, err := st.ListTransferItems(ctx, transferID)
-	if err != nil {
-		return
-	}
-	e.seedLive(tr, items)
-
-	workerCount := resolveWorkerCount(ctx, st, len(items))
-
-	var indexes []int
-	for i := range items {
-		if items[i].Status == store.ItemStatusQueued || items[i].Status == store.ItemStatusUnconfirmed {
-			indexes = append(indexes, i)
-		}
-	}
-
-	runWorkerPool(ctx, ctrl, workerCount, indexes, func(idx int) bool {
-		item := items[idx]
-		prevStatus, prevBytes := item.Status, item.BytesDone
-		item = e.processSingleUploadItem(ctx, st, client, destination, tr, item, checkRemoteBeforePost, nil)
-		e.completeTransferItem(st, transferID, prevStatus, prevBytes, item)
-		return true
-	})
+	e.executeTransferItems(ctx, st, transferID, ctrl,
+		func(it store.TransferItem) bool {
+			return it.Status == store.ItemStatusQueued || it.Status == store.ItemStatusUnconfirmed
+		},
+		func(item store.TransferItem) store.TransferItem {
+			return e.processSingleUploadItem(ctx, st, client, destination, tr, item, checkRemoteBeforePost, nil, nil)
+		})
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
@@ -375,6 +340,16 @@ func (e *Engine) executeUploadTransfer(ctx context.Context, transferID string, c
 	if err == nil {
 		e.emitTransferStage(finalTr)
 	}
+}
+
+type uploadItemStat struct {
+	size    int64
+	mtimeNs int64
+}
+
+func persistItem(st *store.Store, item store.TransferItem) {
+	item.UpdatedAt = time.Now().UTC()
+	_ = st.UpdateTransferItem(context.Background(), item)
 }
 
 func (e *Engine) processSingleUploadItem(
@@ -386,12 +361,12 @@ func (e *Engine) processSingleUploadItem(
 	item store.TransferItem,
 	checkRemoteBeforePost bool,
 	tracked *store.TrackedFile,
+	preStat *uploadItemStat,
 ) store.TransferItem {
 	if client == nil || client != e.Client() {
 		item.Status = store.ItemStatusFailed
 		item.ErrorMessage = ErrOffline.Error()
-		item.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransferItem(context.Background(), item)
+		persistItem(st, item)
 		return item
 	}
 
@@ -400,16 +375,21 @@ func (e *Engine) processSingleUploadItem(
 		return item
 	}
 
-	infoBefore, statErr := os.Stat(item.LocalPath)
-	if statErr != nil {
-		item.Status = store.ItemStatusFailed
-		item.ErrorMessage = formatErrMsg(statErr)
-		item.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransferItem(context.Background(), item)
-		return item
+	var sizeBefore, mtimeBefore int64
+	if preStat != nil {
+		sizeBefore = preStat.size
+		mtimeBefore = preStat.mtimeNs
+	} else {
+		infoBefore, statErr := os.Stat(item.LocalPath)
+		if statErr != nil {
+			item.Status = store.ItemStatusFailed
+			item.ErrorMessage = formatErrMsg(statErr)
+			persistItem(st, item)
+			return item
+		}
+		mtimeBefore = infoBefore.ModTime().UnixNano()
+		sizeBefore = infoBefore.Size()
 	}
-	mtimeBefore := infoBefore.ModTime().UnixNano()
-	sizeBefore := infoBefore.Size()
 	item.Size = sizeBefore
 
 	if checkRemoteBeforePost {
@@ -428,8 +408,7 @@ func (e *Engine) processSingleUploadItem(
 		if fErr != nil {
 			item.Status = store.ItemStatusUnconfirmed
 			item.ErrorMessage = formatErrMsg(fErr)
-			item.UpdatedAt = time.Now().UTC()
-			_ = st.UpdateTransferItem(context.Background(), item)
+			persistItem(st, item)
 			return item
 		}
 		if existing != nil && strings.TrimSpace(existing.ID) != "" {
@@ -457,8 +436,7 @@ func (e *Engine) processSingleUploadItem(
 			item.Status = store.ItemStatusCancelled
 		}
 		item.ErrorMessage = "Cannot prepare destination folder: " + formatErrMsg(pErr)
-		item.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransferItem(context.Background(), item)
+		persistItem(st, item)
 		return item
 	}
 
@@ -477,8 +455,7 @@ func (e *Engine) processSingleUploadItem(
 	if afterErr != nil || infoAfter.Size() != sizeBefore || infoAfter.ModTime().UnixNano() != mtimeBefore {
 		item.Status = store.ItemStatusUnconfirmed
 		item.ErrorMessage = errFileModifiedMidFlight.Error()
-		item.UpdatedAt = time.Now().UTC()
-		_ = st.UpdateTransferItem(context.Background(), item)
+		persistItem(st, item)
 		return item
 	}
 
@@ -523,7 +500,6 @@ func (e *Engine) processSingleUploadItem(
 	if destination.Kind == string(aphotos.NodeKindVisualCollection) && item.RemoteNodeID != "" && (item.Status == store.ItemStatusConfirmed || item.Status == store.ItemStatusSkipped) {
 		e.associateAlbum(ctx, st, client, destination, &item, tracked)
 	}
-	item.UpdatedAt = time.Now().UTC()
-	_ = st.UpdateTransferItem(context.Background(), item)
+	persistItem(st, item)
 	return item
 }
