@@ -1,6 +1,7 @@
 package credstore_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -243,6 +244,47 @@ func TestFileStoreCacheCopiesAndInvalidatesOnSave(t *testing.T) {
 	}
 	if got := reloaded.Cookies["session-id"]; got != "140-second" {
 		t.Fatalf("cookie after Save = %q, want cache invalidated", got)
+	}
+}
+
+func TestFileStoreLoadObservesExternalVaultReplacement(t *testing.T) {
+	t.Parallel()
+	vaultPath := filepath.Join(t.TempDir(), "credentials.json")
+	cs := credstore.NewFileStore(vaultPath)
+	first := credstore.Credentials{
+		Region: aphotos.RegionUS,
+		Cookies: map[string]string{
+			"session-id": "140-first",
+			"ubid-main":  "130-first",
+			"at-main":    "Atza|First",
+		},
+	}
+	if err := cs.Save(first); err != nil {
+		t.Fatalf("Save first: %v", err)
+	}
+	if _, err := cs.Load(); err != nil {
+		t.Fatalf("Load first: %v", err)
+	}
+
+	second := first
+	second.Cookies = map[string]string{
+		"session-id": "140-second-longer",
+		"ubid-main":  "130-second-longer",
+		"at-main":    "Atza|SecondLonger",
+	}
+	payload, err := json.MarshalIndent(second, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent: %v", err)
+	}
+	if err := os.WriteFile(vaultPath, append(payload, '\n'), 0o600); err != nil {
+		t.Fatalf("external WriteFile: %v", err)
+	}
+	loaded, err := cs.Load()
+	if err != nil {
+		t.Fatalf("Load replaced vault: %v", err)
+	}
+	if got := loaded.Cookies["session-id"]; got != "140-second-longer" {
+		t.Fatalf("session-id = %q, want externally replaced credentials", got)
 	}
 }
 

@@ -131,7 +131,11 @@ func (s *FileStore) Load() (Credentials, error) {
 		return Credentials{}, errors.New("credential vault path is not configured: persistent user data directory unavailable")
 	}
 	if s.cacheValid {
-		return cloneCredentials(s.cached), nil
+		if info, err := os.Stat(s.path); err == nil && info.ModTime().UnixNano() == s.cacheMtime && info.Size() == s.cacheSize {
+			return cloneCredentials(s.cached), nil
+		}
+		s.cacheValid = false
+		s.cached = Credentials{}
 	}
 	before, beforeErr := os.Stat(s.path)
 	data, err := os.ReadFile(s.path)
