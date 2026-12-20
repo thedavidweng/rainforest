@@ -458,16 +458,14 @@ func (e *Engine) processSingleBackupItem(
 		if sErr != nil {
 			item.Status = store.ItemStatusSkipped
 			item.ErrorMessage = formatErrMsg(sErr)
-			persistItem(st, item)
-			return "", item
+			return "", persistItem(st, item)
 		}
 		sizeBefore := statBefore.Size()
 		mtimeBefore := statBefore.ModTime().UnixNano()
 		if sizeBefore != c.size || mtimeBefore != c.mtimeNs {
 			item.Status = store.ItemStatusSkipped
 			item.ErrorMessage = errFileModifiedMidFlight.Error()
-			persistItem(st, item)
-			return "", item
+			return "", persistItem(st, item)
 		}
 		preStat = &uploadItemStat{size: sizeBefore, mtimeNs: mtimeBefore}
 	}

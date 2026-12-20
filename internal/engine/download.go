@@ -372,13 +372,11 @@ func (e *Engine) processSingleDownloadItem(
 				}
 				item.BytesDone = item.Size
 				item.ErrorMessage = ""
-				persistItem(st, item)
-				return item
+				return persistItem(st, item)
 			case aphotos.ConflictFail:
 				item.Status = store.ItemStatusFailed
 				item.ErrorMessage = fmt.Sprintf("local file already exists: %s", fileName)
-				persistItem(st, item)
-				return item
+				return persistItem(st, item)
 			case aphotos.ConflictRename:
 				fileName = disambiguateLocalFileName(tr.DestLocalDir, fileName)
 				item.Name = fileName
@@ -439,8 +437,7 @@ func (e *Engine) processSingleDownloadItem(
 		}
 	}
 
-	persistItem(st, item)
-	return item
+	return persistItem(st, item)
 }
 
 func disambiguateLocalFileName(destDir, fileName string) string {

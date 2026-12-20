@@ -347,9 +347,10 @@ type uploadItemStat struct {
 	mtimeNs int64
 }
 
-func persistItem(st *store.Store, item store.TransferItem) {
+func persistItem(st *store.Store, item store.TransferItem) store.TransferItem {
 	item.UpdatedAt = time.Now().UTC()
 	_ = st.UpdateTransferItem(context.Background(), item)
+	return item
 }
 
 func (e *Engine) processSingleUploadItem(
@@ -366,8 +367,7 @@ func (e *Engine) processSingleUploadItem(
 	if client == nil || client != e.Client() {
 		item.Status = store.ItemStatusFailed
 		item.ErrorMessage = ErrOffline.Error()
-		persistItem(st, item)
-		return item
+		return persistItem(st, item)
 	}
 
 	if destination.Kind == string(aphotos.NodeKindVisualCollection) && item.RemoteNodeID != "" {
@@ -384,8 +384,7 @@ func (e *Engine) processSingleUploadItem(
 		if statErr != nil {
 			item.Status = store.ItemStatusFailed
 			item.ErrorMessage = formatErrMsg(statErr)
-			persistItem(st, item)
-			return item
+			return persistItem(st, item)
 		}
 		mtimeBefore = infoBefore.ModTime().UnixNano()
 		sizeBefore = infoBefore.Size()
@@ -408,8 +407,7 @@ func (e *Engine) processSingleUploadItem(
 		if fErr != nil {
 			item.Status = store.ItemStatusUnconfirmed
 			item.ErrorMessage = formatErrMsg(fErr)
-			persistItem(st, item)
-			return item
+			return persistItem(st, item)
 		}
 		if existing != nil && strings.TrimSpace(existing.ID) != "" {
 			item.Status = store.ItemStatusConfirmed
@@ -436,8 +434,7 @@ func (e *Engine) processSingleUploadItem(
 			item.Status = store.ItemStatusCancelled
 		}
 		item.ErrorMessage = "Cannot prepare destination folder: " + formatErrMsg(pErr)
-		persistItem(st, item)
-		return item
+		return persistItem(st, item)
 	}
 
 	res, upErr := client.UploadFile(ctx, item.LocalPath, aphotos.UploadOptions{
@@ -455,8 +452,7 @@ func (e *Engine) processSingleUploadItem(
 	if afterErr != nil || infoAfter.Size() != sizeBefore || infoAfter.ModTime().UnixNano() != mtimeBefore {
 		item.Status = store.ItemStatusUnconfirmed
 		item.ErrorMessage = errFileModifiedMidFlight.Error()
-		persistItem(st, item)
-		return item
+		return persistItem(st, item)
 	}
 
 	if res != nil && res.MD5 != "" {
@@ -500,6 +496,5 @@ func (e *Engine) processSingleUploadItem(
 	if destination.Kind == string(aphotos.NodeKindVisualCollection) && item.RemoteNodeID != "" && (item.Status == store.ItemStatusConfirmed || item.Status == store.ItemStatusSkipped) {
 		e.associateAlbum(ctx, st, client, destination, &item, tracked)
 	}
-	persistItem(st, item)
-	return item
+	return persistItem(st, item)
 }
