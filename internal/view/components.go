@@ -64,16 +64,10 @@ func card(c *ui.Context, fn func()) ui.Element {
 	return e.Children(fn)
 }
 
-func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
-	t := c.Theme()
+func pageHeader(c *ui.Context, title string, actions func()) {
 	ui.Row(c).Justify(ui.Center).Padding(pagePadTop, pagePadX, 16).DragWindow().Children(func() {
 		ui.Row(c).Grow(1).MaxWidth(maxContent).Gap(16).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(26).FontWeight(700).SingleLine()
-				if subtitle != "" {
-					ui.Text(c, subtitle).TextColor(t.TextMuted)
-				}
-			})
+			ui.Text(c, title).FontSize(26).FontWeight(700).SingleLine().Grow(1)
 			if actions != nil {
 				ui.Row(c).Gap(8).Children(actions)
 			}
@@ -81,9 +75,9 @@ func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 	})
 }
 
-func pageFrame(c *ui.Context, title, subtitle string, actions, body func()) {
+func pageFrame(c *ui.Context, title string, actions, body func()) {
 	ui.Column(c).Grow(1).Children(func() {
-		pageHeader(c, title, subtitle, actions)
+		pageHeader(c, title, actions)
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Row(c).Justify(ui.Center).Padding(4, pagePadX, pagePadX).Children(func() {
 				ui.Column(c).Grow(1).MaxWidth(maxContent).Gap(sectionGap).Children(body)
@@ -98,6 +92,12 @@ func statusPill(c *ui.Context, label string, k tone) ui.Element {
 		ui.Box(c).Size(6, 6).Radius(3).Background(col)
 		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(col).SingleLine()
 	})
+}
+
+func exceptionPill(c *ui.Context, label string, k tone) {
+	if k != toneSuccess {
+		statusPill(c, label, k).Shrink(0)
+	}
 }
 
 func banner(c *ui.Context, k tone, icon *ui.SVG, title, body, actionLabel string, action func()) ui.Element {

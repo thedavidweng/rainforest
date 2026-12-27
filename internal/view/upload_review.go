@@ -117,6 +117,9 @@ func (a *App) reviewDialog(c *ui.Context, m locales.Messages) {
 	r := &a.pages.review
 	ui.DialogBase(c, &r.open, func(backdrop, panel ui.Element) {
 		dialogFrame(c, backdrop, panel, reviewWidth)
+		if a.hostedPicker(c) {
+			return
+		}
 		a.reviewHeader(c, m)
 		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).Padding(8, 28, 24).Gap(20).Children(func() { a.reviewBody(c, m) })
@@ -290,7 +293,7 @@ func (a *App) reviewDestination(c *ui.Context, m locales.Messages) {
 			})
 		}, func() {
 			if r.err == "" {
-				statusPill(c, label, k).Shrink(0)
+				exceptionPill(c, label, k)
 			}
 		})
 		if message != "" {
@@ -300,10 +303,8 @@ func (a *App) reviewDestination(c *ui.Context, m locales.Messages) {
 }
 
 func (a *App) reviewFooter(c *ui.Context, m locales.Messages) {
-	t := c.Theme()
 	r := &a.pages.review
-	ui.Row(c).Padding(16, 28, 24).Gap(8).Shrink(0).Children(func() {
-		ui.Text(c, m.ReviewFooterNote()).FontSize(12).TextColor(t.TextMuted).Grow(1)
+	ui.Row(c).Padding(16, 28, 24).Gap(8).Shrink(0).Justify(ui.End).Children(func() {
 		if secondaryButton(c, nil, m.CommonCancel(), false).Clicked() {
 			r.open = false
 		}

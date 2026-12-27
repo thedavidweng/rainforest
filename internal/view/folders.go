@@ -23,6 +23,7 @@ type pickerState struct {
 	crumb      int
 	manual     string
 	manualOpen bool
+	hosted     bool
 	list       ui.ListState
 	onChoose   func(id string)
 }
@@ -73,6 +74,7 @@ func (a *App) openPicker(start string, onChoose func(id string)) {
 	a.staleFolders()
 	p := &a.picker
 	p.open, p.current, p.crumb, p.manual, p.manualOpen, p.onChoose = true, start, 0, "", false, onChoose
+	p.hosted = a.pages.review.open || a.backup.open
 	p.list.ScrollTo(0, ui.Start)
 }
 
@@ -90,25 +92,45 @@ func (a *App) pickerConfirm(id string) {
 	}
 }
 
+// A hosted picker replaces its review or backup dialog's content and closes with it.
 func (a *App) pickerDialog(c *ui.Context) {
-	m := tr(c)
 	p := &a.picker
+	if p.hosted {
+		if p.open && !a.pages.review.open && !a.backup.open {
+			p.open = false
+		}
+		return
+	}
 	ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
 		dialogFrame(c, backdrop, panel, pickerWidth)
-		st := a.folderFor(p.current)
-		ui.Row(c).Padding(24, 20, 8, 28).Gap(12).Shrink(0).Children(func() {
-			ui.Text(c, m.PickerTitle()).FontSize(20).FontWeight(700).Grow(1)
-			if iconButton(c, iconX, m.CommonClose()).Clicked() {
-				p.open = false
-			}
-		})
-		ui.Column(c).Padding(4, 28, 8).Gap(12).Children(func() {
-			a.pickerCrumbs(c, m, st)
-			a.pickerFolders(c, m, st)
-			ui.Collapsible(c, m.PickerManual(), &p.manualOpen, func() { a.pickerManualID(c, m) })
-		})
-		a.pickerFooter(c, m, st)
+		a.pickerPanel(c)
 	})
+}
+
+func (a *App) hostedPicker(c *ui.Context) bool {
+	if !a.picker.open || !a.picker.hosted {
+		return false
+	}
+	a.pickerPanel(c)
+	return true
+}
+
+func (a *App) pickerPanel(c *ui.Context) {
+	m := tr(c)
+	p := &a.picker
+	st := a.folderFor(p.current)
+	ui.Row(c).Padding(24, 20, 8, 28).Gap(12).Shrink(0).Children(func() {
+		ui.Text(c, m.PickerTitle()).FontSize(20).FontWeight(700).Grow(1)
+		if iconButton(c, iconX, m.CommonClose()).Clicked() {
+			p.open = false
+		}
+	})
+	ui.Column(c).Padding(4, 28, 8).Gap(12).Children(func() {
+		a.pickerCrumbs(c, m, st)
+		a.pickerFolders(c, m, st)
+		ui.Collapsible(c, m.PickerManual(), &p.manualOpen, func() { a.pickerManualID(c, m) })
+	})
+	a.pickerFooter(c, m, st)
 }
 
 func (a *App) pickerCrumbs(c *ui.Context, m locales.Messages, st *folderState) {

@@ -30,7 +30,7 @@ type settingsState struct {
 func (a *App) settingsPage(c *ui.Context, r *ui.Route) {
 	m := tr(c)
 	r.Title(m.SettingsTitle())
-	pageFrame(c, m.SettingsTitle(), m.SettingsSubtitle(), func() {
+	pageFrame(c, m.SettingsTitle(), func() {
 		if !a.signedIn() && secondaryButton(c, nil, m.CommonClose(), false).Clicked() {
 			a.router.Replace("/upload")
 		}
@@ -75,9 +75,7 @@ func (a *App) accountCard(c *ui.Context, m locales.Messages) {
 				ui.Text(c, regionHost(region)).FontWeight(600).SingleLine()
 				ui.Text(c, regionName(m, region)).FontSize(12).TextColor(t.TextMuted).SingleLine()
 			})
-			if evidence == "verified" {
-				statusPill(c, m.SettingsVerified(), toneSuccess)
-			} else {
+			if evidence != "verified" {
 				statusPill(c, m.SettingsExperimental(), toneWarning)
 			}
 			if secondaryButton(c, nil, m.SettingsSignOut(), a.preview).Clicked() {

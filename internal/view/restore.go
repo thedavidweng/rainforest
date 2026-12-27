@@ -24,7 +24,7 @@ func (a *App) restorePage(c *ui.Context, r *ui.Route) {
 	m := tr(c)
 	r.Title(m.RestoreTitle())
 	a.ensureRecovery()
-	pageFrame(c, m.RestoreTitle(), m.RestoreSubtitle(), nil, func() { a.restoreBody(c, m) })
+	pageFrame(c, m.RestoreTitle(), nil, func() { a.restoreBody(c, m) })
 }
 
 func (a *App) restoreBody(c *ui.Context, m locales.Messages) {
