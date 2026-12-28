@@ -29,3 +29,14 @@ jobs:
         uses: jdx/arbitre@e96132ce6c8d7f0053b56b652f86d8b5ae3e8ef5 # v3.1.0
         with:
           profile: default
+
+      - name: Install workflow audit tools
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          install_args: hk zizmor
+          cache_save: ${{ github.event_name != 'pull_request' }}
+
+      - name: Run local-equivalent workflow security audit
+        env:
+          MISE_AUTO_INSTALL: "false"
+        run: mise exec zizmor -- zizmor --no-online-audits .github/workflows
