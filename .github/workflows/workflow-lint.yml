@@ -40,3 +40,4 @@ jobs:
         env:
           MISE_AUTO_INSTALL: "false"
         run: mise exec zizmor -- zizmor --no-online-audits .github/workflows
+      - run: mise run conventions
