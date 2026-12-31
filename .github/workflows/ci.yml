@@ -5,16 +5,41 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "3 10 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }} # A push must not cancel a scheduled run.
+  cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Find the last scheduled run that passed.
+      pull-requests: read # Find the pull request of a pushed commit.
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      full: ${{ steps.changes.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        uses: thedavidweng/.github/changes@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
+        with:
+          full-paths: '(^|/)go\.(mod|sum)$|_(windows|darwin)(_test)?\.go$|^(mise\.toml|Makefile|\.goreleaser\.ya?ml)$|^(packaging|build|scripts)/'
+
   check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     name: Check (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -27,6 +52,7 @@ jobs:
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: go gofumpt golangci-lint
+      - uses: thedavidweng/.github/go-cache@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
       - name: Run quality gates
         run: mise run check
       - name: Verify no uncommitted changes or generated drift
@@ -37,6 +63,8 @@ jobs:
           ./dist/rainforest --version
 
   matrix:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     name: Cross-Platform Test & Build (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -65,27 +93,11 @@ jobs:
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: go
-      - name: Locate Go caches
-        id: go-cache-paths
-        run: |
-          printf 'build=%s\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-          printf 'module=%s\n' "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
-          if [[ -n "${ImageOS:-}" && -n "${ImageVersion:-}" ]]; then
-            printf 'image=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore Go compilation and module caches
-        id: go-cache-restore
-        if: steps.go-cache-paths.outputs.image != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ steps.go-cache-paths.outputs.build }}
-            ${{ steps.go-cache-paths.outputs.module }}
-          key: go-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.image }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum') }}
+      - uses: thedavidweng/.github/go-cache@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
       - name: Run Go tests and race detector
         run: |
-          go test -count=1 ./...
-          go test -race -count=1 ./...
+          go test ./...
+          go test -race ./...
       - name: Package desktop build via MyGo (dry run)
         run: go tool mygo build -platform "${{ matrix.platform }}" -skip-dmg -skip-notarize -o dist
       - name: Install AppImage packaging tools
@@ -157,11 +169,16 @@ jobs:
         with:
           name: rainforest-dryrun-${{ matrix.os }}
           path: release-dryrun/*
-      - name: Save Go compilation and module caches
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache-paths.outputs.image != '' && steps.go-cache-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+
+  report:
+    needs: [changes, check, matrix]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: read # Find the last scheduled run that passed.
+      issues: write # Open and close the failure issue.
+    steps:
+      - uses: thedavidweng/.github/full-run-report@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
         with:
-          path: |
-            ${{ steps.go-cache-paths.outputs.build }}
-            ${{ steps.go-cache-paths.outputs.module }}
-          key: ${{ steps.go-cache-restore.outputs.cache-primary-key }}
+          needs: ${{ toJSON(needs) }}
