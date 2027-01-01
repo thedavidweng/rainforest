@@ -30,7 +30,7 @@ func (a *App) activityPage(c *ui.Context, r *ui.Route) {
 			}
 		}
 	}
-	pageFrame(c, m.ActivityTitle(), m.ActivitySubtitle(), actions, func() {
+	pageFrame(c, m.ActivityTitle(), actions, func() {
 		a.activityBody(c, m)
 	})
 	if ui.AlertDialog(c, &st.confirmClear, m.ActivityClearTitle(), m.ActivityClearBody(), m.CommonCancel(), m.ActivityClearConfirm()) == 1 {
@@ -123,7 +123,7 @@ func (a *App) transferRow(c *ui.Context, t gui.TransferDTO, compact bool) {
 				a.transferMeta(c, m, t)
 			})
 			label, k := transferStatus(m, t.Kind, t.Stage)
-			statusPill(c, label, k).Shrink(0)
+			exceptionPill(c, label, k)
 			if !compact {
 				a.transferActions(c, m, t, active, expanded)
 			}
@@ -288,7 +288,7 @@ func itemRow(c *ui.Context, m locales.Messages, it gui.TransferItemDTO) {
 				ui.Text(c, it.Name).Grow(1).MinWidth(0).SingleLine().Tooltip(it.Name)
 				ui.Text(c, formatBytes(it.Size)).FontSize(12).TextColor(th.TextMuted).FontFeatures("tnum").Shrink(0)
 				label, k := itemStatus(m, it.Status)
-				statusPill(c, label, k).Shrink(0)
+				exceptionPill(c, label, k)
 			})
 			if it.ErrorMessage != "" {
 				text, detail := friendlyError(m, "", it.ErrorMessage)

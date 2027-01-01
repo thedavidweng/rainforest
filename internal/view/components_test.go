@@ -176,23 +176,28 @@ func TestComponentsRender(t *testing.T) {
 	view := func(c *ui.Context) {
 		applyTheme(c)
 		ui.Column(c).Fill().Padding(16).Gap(12).Children(func() {
-			pageHeader(c, "Header", "Sub", func() { ui.Button(c, "Act") })
+			pageHeader(c, "Header", func() { ui.Button(c, "Act") })
 			sectionTitle(c, "Section", func() { ui.Text(c, "trail") })
 			card(c, func() { ui.Text(c, "in card") })
 			for _, k := range []tone{toneNeutral, toneAccent, toneSuccess, toneWarning, toneDanger} {
 				statusPill(c, "pill", k)
 			}
+			exceptionPill(c, "normal", toneSuccess)
+			exceptionPill(c, "exception", toneWarning)
 			banner(c, toneWarning, iconWarning, "Banner title", "Banner body", "Fix", func() { clicked = append(clicked, "banner") })
 			emptyState(c, iconImage, "Empty title", "Empty body", "Go", func() { clicked = append(clicked, "empty") })
 			if iconButton(c, iconX, "Close it").Clicked() {
 				clicked = append(clicked, "icon")
 			}
-			pageFrame(c, "Framed", "", func() { ui.Text(c, "frame action") }, func() { ui.Text(c, "frame body") })
+			pageFrame(c, "Framed", func() { ui.Text(c, "frame action") }, func() { ui.Text(c, "frame body") })
 		})
 	}
 	tt := ui.NewTester(view, 900, 900)
 	tt.Frame()
-	for _, s := range []string{"Header", "Sub", "Act", "Section", "trail", "in card", "pill", "Banner title", "Banner body", "Empty title", "Empty body"} {
+	if tt.HasText("normal") || !tt.HasText("exception") {
+		t.Errorf("exceptionPill texts = %q", tt.Texts())
+	}
+	for _, s := range []string{"Header", "Act", "Section", "trail", "in card", "pill", "Banner title", "Banner body", "Empty title", "Empty body"} {
 		if !tt.HasText(s) {
 			t.Errorf("missing %q in %q", s, tt.Texts())
 		}

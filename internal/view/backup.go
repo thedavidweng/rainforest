@@ -37,11 +37,11 @@ func (a *App) backupPage(c *ui.Context, r *ui.Route) {
 	r.Title(m.BackupTitle())
 	if a.rulesLoaded && len(a.rules) > 0 {
 		ui.Column(c).Grow(1).Children(func() {
-			pageHeader(c, m.BackupTitle(), m.BackupSubtitle(), func() { a.backupActions(c, m) })
+			pageHeader(c, m.BackupTitle(), func() { a.backupActions(c, m) })
 			a.backupSplit(c, m)
 		})
 	} else {
-		pageFrame(c, m.BackupTitle(), m.BackupSubtitle(), func() { a.backupActions(c, m) }, func() { a.backupEmpty(c, m) })
+		pageFrame(c, m.BackupTitle(), func() { a.backupActions(c, m) }, func() { a.backupEmpty(c, m) })
 	}
 	a.folderDialog(c, m)
 	a.removeDialog(c, m)
@@ -169,7 +169,7 @@ func (a *App) ruleDetail(c *ui.Context, m locales.Messages, rule gui.BackupRuleD
 				ui.Text(c, rule.LocalPath).FontSize(12).TextColor(t.TextMuted).SingleLine().Selectable()
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				statusPill(c, status, tn)
+				exceptionPill(c, status, tn)
 				busy := rule.Status == "scanning" || rule.Paused || stopped
 				if secondaryButton(c, nil, m.BackupNow(), a.preview || busy).Clicked() {
 					a.scanNow(rule.ID)
@@ -227,7 +227,7 @@ func (a *App) ruleDestination(c *ui.Context, m locales.Messages, nodeID string) 
 	label, tn := probeStatus(m, st)
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, m.DestUploadsTo(a.destinationPath(m, nodeID, ""))).FontSize(13).TextColor(t.TextMuted).SingleLine().MinWidth(0)
-		statusPill(c, label, tn).Shrink(0)
+		exceptionPill(c, label, tn)
 	})
 }
 

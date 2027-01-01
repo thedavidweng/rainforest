@@ -99,8 +99,11 @@ func (a *App) saveFolder(m locales.Messages) {
 
 func (a *App) folderDialog(c *ui.Context, m locales.Messages) {
 	b := &a.backup
-	ui.DialogBase(c, &b.open, func(backdrop, panel ui.Element) {
+	a.hostDialog(c, &b.open, func(backdrop, panel ui.Element) {
 		dialogFrame(c, backdrop, panel, 520)
+		if a.hostedPicker(c) {
+			return
+		}
 		ui.Column(c).Children(func() {
 			title := m.BackupAddFolder()
 			if b.form.ruleID != "" {

@@ -35,7 +35,7 @@ func TestSettingsShowsAccountAndUsage(t *testing.T) {
 	h.wantText(locales.SettingsAccount())
 	h.wantText("amazon.com")
 	h.wantText(locales.RegionNameUs())
-	h.wantText(locales.SettingsVerified())
+	h.noText(locales.SettingsExperimental())
 	h.wantText(formatBytes(10240))
 	h.wantText(locales.SettingsUsageCount(5))
 	h.wantText("Version test")

@@ -704,16 +704,6 @@ func (msgs Messages) UploadTitle() string {
 	return Catalog.Format(msgs.locale, "uploadTitle", nil)
 }
 
-// UploadSubtitle says "Send photos and videos to Amazon Photos."
-// in the language the app shows.
-func UploadSubtitle() string { return In(i18n.Locale()).UploadSubtitle() }
-
-// UploadSubtitle says "Send photos and videos to Amazon Photos."
-// in the language of msgs.
-func (msgs Messages) UploadSubtitle() string {
-	return Catalog.Format(msgs.locale, "uploadSubtitle", nil)
-}
-
 // UploadDropTitle says "Drop photos and videos here"
 // in the language the app shows.
 func UploadDropTitle() string { return In(i18n.Locale()).UploadDropTitle() }
@@ -884,16 +874,6 @@ func (msgs Messages) ReviewNoFiles() string {
 	return Catalog.Format(msgs.locale, "reviewNoFiles", nil)
 }
 
-// ReviewFooterNote says "Nothing uploads until you confirm."
-// in the language the app shows.
-func ReviewFooterNote() string { return In(i18n.Locale()).ReviewFooterNote() }
-
-// ReviewFooterNote says "Nothing uploads until you confirm."
-// in the language of msgs.
-func (msgs Messages) ReviewFooterNote() string {
-	return Catalog.Format(msgs.locale, "reviewFooterNote", nil)
-}
-
 // ReviewConfirm says "Upload {count, plural, one {# item} other {# items}}"
 // in the language the app shows.
 func ReviewConfirm(count int) string { return In(i18n.Locale()).ReviewConfirm(count) }
@@ -912,16 +892,6 @@ func ActivityTitle() string { return In(i18n.Locale()).ActivityTitle() }
 // in the language of msgs.
 func (msgs Messages) ActivityTitle() string {
 	return Catalog.Format(msgs.locale, "activityTitle", nil)
-}
-
-// ActivitySubtitle says "Uploads, backups and downloads."
-// in the language the app shows.
-func ActivitySubtitle() string { return In(i18n.Locale()).ActivitySubtitle() }
-
-// ActivitySubtitle says "Uploads, backups and downloads."
-// in the language of msgs.
-func (msgs Messages) ActivitySubtitle() string {
-	return Catalog.Format(msgs.locale, "activitySubtitle", nil)
 }
 
 // ActivityClearHistory says "Clear history"
@@ -1420,16 +1390,6 @@ func (msgs Messages) BackupTitle() string {
 	return Catalog.Format(msgs.locale, "backupTitle", nil)
 }
 
-// BackupSubtitle says "Keep folders on this computer backed up automatically."
-// in the language the app shows.
-func BackupSubtitle() string { return In(i18n.Locale()).BackupSubtitle() }
-
-// BackupSubtitle says "Keep folders on this computer backed up automatically."
-// in the language of msgs.
-func (msgs Messages) BackupSubtitle() string {
-	return Catalog.Format(msgs.locale, "backupSubtitle", nil)
-}
-
 // BackupPauseAll says "Pause all"
 // in the language the app shows.
 func BackupPauseAll() string { return In(i18n.Locale()).BackupPauseAll() }
@@ -1710,16 +1670,6 @@ func (msgs Messages) RestoreTitle() string {
 	return Catalog.Format(msgs.locale, "restoreTitle", nil)
 }
 
-// RestoreSubtitle says "Download your original files back to this computer."
-// in the language the app shows.
-func RestoreSubtitle() string { return In(i18n.Locale()).RestoreSubtitle() }
-
-// RestoreSubtitle says "Download your original files back to this computer."
-// in the language of msgs.
-func (msgs Messages) RestoreSubtitle() string {
-	return Catalog.Format(msgs.locale, "restoreSubtitle", nil)
-}
-
 // RestoreExperimental says "Restore for this marketplace is experimental."
 // in the language the app shows.
 func RestoreExperimental() string { return In(i18n.Locale()).RestoreExperimental() }
@@ -1932,16 +1882,6 @@ func (msgs Messages) SettingsTitle() string {
 	return Catalog.Format(msgs.locale, "settingsTitle", nil)
 }
 
-// SettingsSubtitle says "Your account, transfers and this computer."
-// in the language the app shows.
-func SettingsSubtitle() string { return In(i18n.Locale()).SettingsSubtitle() }
-
-// SettingsSubtitle says "Your account, transfers and this computer."
-// in the language of msgs.
-func (msgs Messages) SettingsSubtitle() string {
-	return Catalog.Format(msgs.locale, "settingsSubtitle", nil)
-}
-
 // SettingsAccount says "Account"
 // in the language the app shows.
 func SettingsAccount() string { return In(i18n.Locale()).SettingsAccount() }
@@ -2020,16 +1960,6 @@ func SettingsSignOutBody() string { return In(i18n.Locale()).SettingsSignOutBody
 // in the language of msgs.
 func (msgs Messages) SettingsSignOutBody() string {
 	return Catalog.Format(msgs.locale, "settingsSignOutBody", nil)
-}
-
-// SettingsVerified says "Verified"
-// in the language the app shows.
-func SettingsVerified() string { return In(i18n.Locale()).SettingsVerified() }
-
-// SettingsVerified says "Verified"
-// in the language of msgs.
-func (msgs Messages) SettingsVerified() string {
-	return Catalog.Format(msgs.locale, "settingsVerified", nil)
 }
 
 // SettingsExperimental says "Experimental"

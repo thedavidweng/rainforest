@@ -50,12 +50,13 @@ func TestActivityRendersActiveAndHistory(t *testing.T) {
 	seedActivity(h)
 	for _, s := range []string{
 		locales.ActivityInProgress(), locales.ActivityEarlier(), "Summer trip", "Wedding", "Holiday",
-		locales.StageUploading(), locales.StagePaused(), locales.StageFailed(), locales.StageCompleted(),
+		locales.StageUploading(), locales.StagePaused(), locales.StageFailed(),
 		locales.ActivityFailedCount(3), locales.CommonRetry(), locales.ActivityUnconfirmedDownload(), "Network is unreachable",
 	} {
 		h.wantText(s)
 	}
 	h.wantText("25%")
+	h.noText(locales.StageCompleted())
 }
 
 func TestActivityControlsCallThroughToService(t *testing.T) {

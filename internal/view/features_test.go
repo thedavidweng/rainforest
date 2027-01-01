@@ -141,6 +141,8 @@ func TestReviewChangeDestinationUsesPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.drain()
+	h.wantText(locales.PickerTitle())
+	h.noText(locales.ReviewTitle())
 	if err := h.tt.Click("Trips"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +155,7 @@ func TestReviewChangeDestinationUsesPicker(t *testing.T) {
 		t.Fatalf("nodeID = %q", h.app.pages.review.nodeID)
 	}
 	h.wantText(locales.DestLibrary() + pathSeparator + "Trips")
+	h.wantText(locales.ReviewTitle())
 }
 
 func TestBackupSplitSelectsRuleAndShowsFiles(t *testing.T) {

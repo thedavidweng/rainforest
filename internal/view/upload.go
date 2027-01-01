@@ -53,7 +53,7 @@ func (a *App) picked(paths []string, err error) {
 func (a *App) uploadPage(c *ui.Context, r *ui.Route) {
 	m := tr(c)
 	r.Title(m.UploadTitle())
-	pageFrame(c, m.UploadTitle(), m.UploadSubtitle(), nil, func() {
+	pageFrame(c, m.UploadTitle(), nil, func() {
 		a.dropZone(c, m)
 		a.recentUploads(c, m)
 		a.recentActivity(c, m)

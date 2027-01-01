@@ -39,9 +39,9 @@ func TestPreviewUsesRealViews(t *testing.T) {
 	}
 	waitText("Family weekend")
 	for _, page := range []struct{ nav, content string }{
-		{locales.NavActivity(), locales.ActivitySubtitle()},
-		{locales.NavBackup(), locales.BackupSubtitle()},
-		{locales.NavRestore(), locales.RestoreSubtitle()},
+		{locales.NavActivity(), locales.ActivityEarlier()},
+		{locales.NavBackup(), locales.BackupAddFolder()},
+		{locales.NavRestore(), locales.RestoreSourceUploaded()},
 		{locales.NavSettings(), locales.SettingsAccount()},
 	} {
 		if err := tt.Click(page.nav); err != nil {

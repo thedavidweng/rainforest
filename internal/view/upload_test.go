@@ -46,7 +46,8 @@ func TestReviewPlansAndConfirmStartsUpload(t *testing.T) {
 	h.wantText(locales.ReviewPhotos())
 	h.wantText(locales.ReviewConfirm(3))
 	h.wantText(locales.DestLibrary())
-	h.wantText(locales.DestReady())
+	h.noText(locales.DestReady())
+	h.noText(locales.DestUnavailable())
 	if h.app.pages.review.plan == nil || h.app.pages.review.plan.TotalCount != 3 {
 		t.Fatalf("plan = %+v", h.app.pages.review.plan)
 	}
