@@ -115,7 +115,7 @@ func (a *App) startUpload() {
 
 func (a *App) reviewDialog(c *ui.Context, m locales.Messages) {
 	r := &a.pages.review
-	ui.DialogBase(c, &r.open, func(backdrop, panel ui.Element) {
+	a.hostDialog(c, &r.open, func(backdrop, panel ui.Element) {
 		dialogFrame(c, backdrop, panel, reviewWidth)
 		if a.hostedPicker(c) {
 			return

@@ -107,6 +107,19 @@ func (a *App) pickerDialog(c *ui.Context) {
 	})
 }
 
+func (a *App) hostDialog(c *ui.Context, open *bool, fn func(backdrop, panel ui.Element)) {
+	visible := *open
+	picker := a.picker.open && a.picker.hosted
+	ui.DialogBase(c, &visible, fn)
+	if *open && !visible {
+		if picker {
+			a.picker.open = false
+		} else {
+			*open = false
+		}
+	}
+}
+
 func (a *App) hostedPicker(c *ui.Context) bool {
 	if !a.picker.open || !a.picker.hosted {
 		return false
